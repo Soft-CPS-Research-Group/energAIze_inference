@@ -7,6 +7,8 @@ from pathlib import Path
 import sqlite3
 import uuid
 
+from app.contracts.v2.safety import parse_configuration
+
 
 def canonical(value):
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
@@ -52,7 +54,7 @@ class LocalStore:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute("SELECT body FROM configurations WHERE revision=?", (revision,)).fetchone()
             if row:
-                if row[0] != body:
+                if row[0] != body and canonical(parse_configuration(json.loads(row[0])).dict()) != body:
                     raise PreparationError("revision_conflict", "Revision already has different content", "/revision", 409)
                 return False
             db.execute("INSERT INTO configurations VALUES (?,?)", (revision, body))

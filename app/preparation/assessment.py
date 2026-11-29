@@ -20,7 +20,7 @@ def context_issues(config):
     outputs = {b.channel_id for b in config.bindings.outputs}
     for c in config.installation.channels:
         path = f"/installation/channels/{c.channel_id}"
-        if c.enabled and c.role == "action" and c.channel_id not in outputs:
+        if config.installation.runtime_state is None and c.enabled and c.role == "action" and c.channel_id not in outputs:
             issues.append(issue("uncovered_action", path, "Enabled action has no algorithm output", "bundle"))
         if c.channel_id not in used:
             continue
@@ -35,6 +35,8 @@ def context_issues(config):
             issues.append(issue("mapping_unknown", path, "Input message path is missing", "source_data"))
         if c.role == "action" and c.physical_bounds is None:
             issues.append(issue("limits_unknown", path, "Action physical limits are missing", "source_data"))
+        if c.role == "action" and config.installation.runtime_state is not None and not c.actuator_reference:
+            issues.append(issue("actuator_unverified", path, "Runtime has no approved write target for this equipment", "source_data"))
     for limit in config.installation.aggregate_limits:
         for term in limit.terms:
             if term.channel_id not in used:
@@ -45,6 +47,14 @@ def context_issues(config):
         issues.append(issue("topology_unsupported", "/bundle/topology_support", "Current preparation supports fixed interfaces only", "service"))
     if config.message.adapter_revision not in ("legacy-1", "channels-1"):
         issues.append(issue("adapter_unsupported", "/message/adapter_revision", "Supported adapter revisions are legacy-1 and channels-1", "adapter"))
+    if config.installation.runtime_state is not None:
+        if config.installation.runtime_state != "verified":
+            issues.append(issue("installation_unverified", "/installation/runtime_state", "Runtime has not verified this installation", "source_data"))
+        if not isinstance(config, ConfigurationV2) or config.safety.mode != "intervene" or any(
+            rule.decimal_places != channels[rule.channel_id].command_decimal_places
+            for rule in config.safety.action_rules if rule.channel_id in channels
+        ):
+            issues.append(issue("installation_safety", "/safety", "Runtime actions require the installation's write precision and enforced physical bounds"))
     try:
         compile_safety(config)
     except SafetyConfigurationError as exc:

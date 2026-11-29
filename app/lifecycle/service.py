@@ -66,10 +66,12 @@ class ActivationService:
             raise PreparationError("activation_configuration_unsupported", "Active decisions require explicit v2 safety configuration", "/configuration_revision", 422)
         return config
 
-    def _compatible(self, candidate_id, context_id):
+    def _compatible(self, candidate_id, context_id, *, require_fresh=True):
         config = self._configuration(candidate_id)
         if config.installation.dict() != self.store.context(context_id):
             raise PreparationError("installation_changed", "Candidate installation differs from the declared current context; prepare against that context", "/candidate_id", 409)
+        if require_fresh and self.store.installation_state(context_id) not in (None, "verified"):
+            raise PreparationError("installation_unverified", "Runtime installation verification is unavailable or expired", "/candidate_id", 409)
         previous_id = self.store.heads()["activation_id"]
         if previous_id:
             previous = self.store.activation(previous_id)
@@ -170,7 +172,7 @@ class ActivationService:
                 document = self.store.activation(activation_id)
                 # A new physical context deliberately suspends the previous model.
                 if heads["context_id"] == document["context_id"]:
-                    self._compatible(document["candidate_id"], document["context_id"])
+                    self._compatible(document["candidate_id"], document["context_id"], require_fresh=False)
                     # Revalidation copies all bytes before constructing native engines.
                     # Keep the copied runtime files alive for the generation lifetime.
                     directory = self.root / activation_id
@@ -188,11 +190,15 @@ class ActivationService:
     def status(self):
         with self.lock:
             heads = self.store.heads()
+            verification = self.store.installation_state(heads["context_id"])
             usable = bool(self.active and not self.closed and not self.recovery_error and
                           self.active.document["activation_id"] == heads["activation_id"] and
-                          self.active.document["context_id"] == heads["context_id"])
+                          self.active.document["context_id"] == heads["context_id"] and
+                          verification in (None, "verified"))
             return {**heads, "ready": usable, "state": "ready" if usable else
-                    "recovery_failed" if self.recovery_error else "context_changed" if heads["activation_id"] else "unconfigured",
+                    "recovery_failed" if self.recovery_error else
+                    verification if verification not in (None, "verified") else
+                    "context_changed" if heads["activation_id"] else "unconfigured",
                     "error": self.recovery_error, "activation": self.active.document if usable else None,
                     "retired_requests": self.retired.readers if self.retired else 0}
 
@@ -204,6 +210,9 @@ class ActivationService:
             with self.lock:
                 heads = self.store.heads()
                 self.store.check(heads, request.dict())
+                verification = self.store.installation_state(heads["context_id"])
+                if verification not in (None, "verified"):
+                    raise PreparationError("installation_unverified", "Runtime installation verification is unavailable or expired", "/", 503)
                 if self.closed or self.recovery_error or not self.active or self.active.document["context_id"] != heads["context_id"] or self.active.document["activation_id"] != heads["activation_id"]:
                     raise PreparationError("active_unavailable", "No usable activation for the current installation", "/", 503)
                 generation = self.active
@@ -212,6 +221,12 @@ class ActivationService:
             # Serialize per generation; admission bounds the waiting request count.
             with generation.execution_lock:
                 result = generation.execution.evaluate(request.features)
+            if verification == "verified":
+                with self.lock:
+                    heads = self.store.heads()
+                    self.store.check(heads, request.dict())
+                    if self.store.installation_state(heads["context_id"]) != "verified":
+                        raise PreparationError("installation_unverified", "Runtime verification expired during the cycle", "/", 503)
             result.pop("evaluation_only")
             result.update(schema_version="decision.v2-draft", cycle_id=request.cycle_id,
                 activation={k: v for k, v in generation.document.items() if k != "execution"},

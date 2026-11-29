@@ -40,6 +40,19 @@
       "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
       "type": "string"
     },
+    "target_community_id": {
+      "anyOf": [
+        {
+          "title": "Target Community Id",
+          "minLength": 1,
+          "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "agent_index": {
       "title": "Agent Index",
       "minimum": 0,
@@ -174,6 +187,22 @@
         },
         "meaning": {
           "$ref": "#/definitions/SignalMeaning"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "title": "Scope",
+              "enum": [
+                "asset",
+                "site",
+                "community"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [

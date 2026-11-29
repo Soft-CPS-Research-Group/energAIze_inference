@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import hmac
-from datetime import datetime, timezone
+from datetime import timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
+from app.adapters.channel_message import period_timestamp
 from app.models.requests import InferenceRequest
 from app.models.responses import InferenceResponse
 from app.logging import get_logger
@@ -76,13 +77,6 @@ class PerceptaObservation(BaseModel):
     # Percepta's native dispatcher expects scalar setpoints keyed by entity.
     # A structured observation is archived by Percepta and carries no setpoints to dispatch.
     decision: Decision
-
-
-def period_timestamp(value):
-    try:
-        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S %z")
-    except ValueError:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
 def percepta_target(site_id: str, model_id: str, request: Request,

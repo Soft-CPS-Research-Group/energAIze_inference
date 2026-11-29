@@ -56,6 +56,58 @@
       "items": {
         "$ref": "#/definitions/AggregateLimit"
       }
+    },
+    "community_id": {
+      "anyOf": [
+        {
+          "title": "Community Id",
+          "minLength": 1,
+          "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "grid_connection": {
+      "anyOf": [
+        {
+          "$ref": "#/definitions/GridConnection"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "percepta_revision": {
+      "anyOf": [
+        {
+          "title": "Percepta Revision",
+          "minLength": 1,
+          "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "runtime_state": {
+      "anyOf": [
+        {
+          "title": "Runtime State",
+          "enum": [
+            "verified",
+            "percepta_pending",
+            "sources_unavailable"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -180,6 +232,42 @@
           "type": "array",
           "items": {
             "$ref": "#/definitions/TechnicalValue"
+          }
+        },
+        "lifecycle_status": {
+          "anyOf": [
+            {
+              "title": "Lifecycle Status",
+              "enum": [
+                "planned",
+                "installed",
+                "retired"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "is_simulated": {
+          "anyOf": [
+            {
+              "title": "Is Simulated",
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "control_modes": {
+          "title": "Control Modes",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "^\\S(?:[\\s\\S]*\\S)?$"
           }
         }
       },
@@ -380,6 +468,48 @@
               "type": "null"
             }
           ]
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "title": "Scope",
+              "enum": [
+                "asset",
+                "site",
+                "community"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "actuator_reference": {
+          "anyOf": [
+            {
+              "title": "Actuator Reference",
+              "minLength": 1,
+              "pattern": "^\\S(?:[\\s\\S]*\\S)?$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "command_decimal_places": {
+          "anyOf": [
+            {
+              "title": "Command Decimal Places",
+              "minimum": 0,
+              "maximum": 6,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -453,6 +583,162 @@
         "terms",
         "bounds"
       ],
+      "additionalProperties": false
+    },
+    "PhaseLimit": {
+      "title": "PhaseLimit",
+      "type": "object",
+      "properties": {
+        "phase": {
+          "title": "Phase",
+          "enum": [
+            "L1",
+            "L2",
+            "L3"
+          ],
+          "type": "string"
+        },
+        "import_limit_kw": {
+          "anyOf": [
+            {
+              "title": "Import Limit Kw",
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "export_limit_kw": {
+          "anyOf": [
+            {
+              "title": "Export Limit Kw",
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "current_limit_a": {
+          "anyOf": [
+            {
+              "title": "Current Limit A",
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "contracted_power_kva": {
+          "anyOf": [
+            {
+              "title": "Contracted Power Kva",
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "phase"
+      ],
+      "additionalProperties": false
+    },
+    "GridConnection": {
+      "title": "GridConnection",
+      "type": "object",
+      "properties": {
+        "phase_type": {
+          "anyOf": [
+            {
+              "title": "Phase Type",
+              "enum": [
+                "single_phase",
+                "three_phase"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "import_limit_kw": {
+          "anyOf": [
+            {
+              "title": "Import Limit Kw",
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "export_limit_kw": {
+          "anyOf": [
+            {
+              "title": "Export Limit Kw",
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "phases": {
+          "title": "Phases",
+          "type": "array",
+          "items": {
+            "$ref": "#/definitions/PhaseLimit"
+          }
+        }
+      },
       "additionalProperties": false
     }
   }

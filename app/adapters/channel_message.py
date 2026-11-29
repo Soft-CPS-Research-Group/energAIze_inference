@@ -67,6 +67,37 @@ def timestamp_evidence(features):
         raise InputError("timestamp_invalid", "Expected an ISO timestamp with timezone or Mongo $date", "/features/timestamp") from exc
 
 
+def period_timestamp(value):
+    try:
+        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S %z")
+    except ValueError:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def interval_value(readings, descriptor, features, seconds, path):
+    """Select the sourced interval covering the cycle start, even if prior values are present."""
+    def timestamp(key, record):
+        date = period_timestamp(record[key])
+        if date.utcoffset() is None:
+            raise ValueError
+        return date
+
+    try:
+        anchor = timestamp("period_start", features)
+        matches = []
+        if descriptor.get("generated") is not True:
+            for reading in readings:
+                start = timestamp("period_start", reading)
+                end = timestamp("period_end", reading)
+                if start <= anchor < end and (end - start).total_seconds() == seconds:
+                    matches.append(reading["value"])
+        if len(matches) == 1:
+            return matches[0]
+    except (AttributeError, KeyError, TypeError, ValueError):
+        pass
+    raise InputError("interval_unavailable", "A unique sourced interval covering the cycle start is required", path)
+
+
 class ChannelMessageAdapter:
     def __init__(self, context: ExecutionContext):
         if context.identity.message_profile != PROFILE or context.identity.adapter_revision != REVISION:
@@ -81,6 +112,8 @@ class ChannelMessageAdapter:
         for binding in self.context.inputs:
             value, descriptor = read_path(features, binding.path)
             path = pointer(binding.path)
+            if binding.path[-1] == "final_values" and binding.interval_seconds is not None:
+                value = interval_value(value, descriptor, features, binding.interval_seconds, path)
             valid = {
                 "number": finite_number,
                 "boolean": lambda x: type(x) is bool,

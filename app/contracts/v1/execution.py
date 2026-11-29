@@ -11,6 +11,7 @@ from .installation import InstallationContext, SignalMeaning
 class SignalRequirement(Contract):
     name: Name
     meaning: SignalMeaning
+    scope: Optional[Literal["asset", "site", "community"]] = None
 
 
 class BundleInterface(Contract):
@@ -19,6 +20,7 @@ class BundleInterface(Contract):
     revision: Name
     manifest_sha256: Optional[constr(strict=True, regex=r"^[a-f0-9]{64}$")] = None
     target_site_id: Name
+    target_community_id: Optional[Name] = None
     agent_index: conint(strict=True, ge=0)
     runtime: Name
     topology_support: Literal["fixed", "dynamic", "unspecified"]
@@ -89,6 +91,8 @@ class ConfigurationDraft(Contract):
         installation, bundle, bindings = values["installation"], values["bundle"], values["bindings"]
         if installation.site_id != bundle.target_site_id:
             raise ValueError("Bundle target_site_id differs from installation site_id")
+        if bundle.target_community_id is not None and installation.community_id != bundle.target_community_id:
+            raise ValueError("Bundle target_community_id differs from installation community_id")
         channels = {channel.channel_id: channel for channel in installation.channels}
         for direction in ("inputs", "outputs"):
             requirements = {item.name: item for item in getattr(bundle, direction)}
@@ -101,6 +105,9 @@ class ConfigurationDraft(Contract):
                     raise ValueError(f"Unknown channel {binding.channel_id} for {name}")
                 if channel.meaning != requirements[name].meaning:
                     raise ValueError(f"Signal meaning mismatch for {name}; implicit conversion is forbidden")
+                scope = requirements[name].scope
+                if scope is not None and channel.scope != scope:
+                    raise ValueError(f"Signal scope mismatch for {name}")
                 if direction == "outputs" and channel.role != "action":
                     raise ValueError(f"Output {name} must bind an action channel")
                 if direction == "inputs" and channel.role == "action":

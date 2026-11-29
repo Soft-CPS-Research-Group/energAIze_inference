@@ -383,6 +383,29 @@ For production deployments:
 2. Restrict network access to admin routes.
 3. Use environment-level controls (private subnet, ACLs, service mesh policies).
 
+## Runtime-verified installation context
+
+Managed deployment accepts an installation snapshot from the authenticated
+Runtime control plane. A verified snapshot carries `runtime_state: verified`,
+`community_id`, `percepta_revision`, provenance and the equipment and channels
+that Runtime confirmed. Per-channel scope identifies asset, site and community
+data. Writable equipment channels carry an approved actuator reference and
+command precision. Candidate preparation requires enforcement of the snapshot's
+physical bounds and precision.
+
+Runtime sends `observed_at_ms` with every managed `PUT /admin/v1/installation`.
+Inference rejects superseded observations and timestamps outside the freshness
+window. Verification expires after 120 seconds. A source failure can suspend
+verification with `verification_state: sources_unavailable` on the current
+snapshot. An unchanged verified snapshot can resume the same activation and
+context fence. A changed snapshot advances the fence and requires a compatible
+candidate. Percepta must send the current `X-Installation-Context`. Inference
+serves from its local lifecycle state without querying upstream backends.
+
+Existing manually declared contexts remain supported. Migrating a store to
+Runtime verification requires an explicit declaration. Once the Runtime
+authority is established, updates to that store retain Runtime verification.
+
 ## Postman
 
 Collection reference:

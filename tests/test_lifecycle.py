@@ -560,3 +560,50 @@ def test_native_percepta_observes_one_installation_over_its_own_credential(manag
         assert second["cycle_id"] == decision["cycle_id"]
         assert second["actions"] == reference(updated["resource_id"])
         assert second["actions"] != decision["actions"]
+
+
+def test_runtime_verification_expires_suspends_and_recovers_same_context(managed, monkeypatch):
+    settings, config, request, *_ = managed
+    installation = config["installation"]
+    installation.update(community_id="rec-a", runtime_state="verified", percepta_revision="applied-a")
+    for channel in installation["channels"]:
+        if channel["role"] == "action":
+            channel.update(actuator_reference="write-01", command_decimal_places=1)
+    for rule in config["safety"]["action_rules"]:
+        rule["decimal_places"] = 1
+    with TestClient(create_app(config=settings)) as client:
+        store = client.app.state.preparation.lifecycle.store
+        now = [1_800_000_000]
+        monkeypatch.setattr(store, "now", lambda: now[0])
+        candidate = store_and_prepare(client, config, request)
+        assert candidate["state"] == "ready", candidate
+
+        def observe(key, observed_at, context=None, activation=None, suspension=None):
+            return client.put("/admin/v1/installation", headers={**AUTH, "Idempotency-Key": key}, json={
+                "schema_version": "installation-update.v1-draft", "installation": installation,
+                "expected_context_id": context, "expected_activation_id": activation,
+                "observed_at_ms": observed_at * 1000, "verification_state": suspension,
+            })
+
+        context = observe("first", now[0]).json()["context_id"]
+        activation = activate(client, candidate, context)["resource_id"]
+        assert cycle(client, activation, context).status_code == 200
+        now[0] += 30
+        suspended = observe("offline", now[0], context, activation, "sources_unavailable")
+        assert suspended.json()["context_id"] == context
+        assert client.get("/ready").json()["state"] == "sources_unavailable"
+        assert cycle(client, activation, context).status_code == 503
+        old = observe("old-observation", now[0] - 10, context, activation)
+        assert old.status_code == 409 and old.json()["detail"]["code"] == "verification_superseded"
+
+        now[0] += 30
+        repeated = observe("resume", now[0], context, activation)
+        assert repeated.json()["context_id"] == context
+        assert cycle(client, activation, context).status_code == 200
+        now[0] += 120
+        assert client.get("/ready").json()["state"] == "verification_expired"
+        assert cycle(client, activation, context).status_code == 503
+        assert observe("resume", now[0] - 120, context, activation).status_code == 409
+        assert observe("current", now[0], context, activation).status_code == 200
+        assert cycle(client, activation, context).status_code == 200
+        assert store.heads()["activation_id"] == activation

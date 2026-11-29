@@ -3,7 +3,13 @@ import hashlib
 import json
 import uuid
 import time
+from app.contracts.v1.installation import InstallationContext
+from app.contracts.v2.lifecycle import InstallationUpdate
 from app.preparation.storage import PreparationError, canonical
+
+
+VERIFICATION_TTL_MS = 120_000
+MAX_CLOCK_SKEW_MS = 10_000
 
 
 class LifecycleStore:
@@ -15,6 +21,7 @@ class LifecycleStore:
                 CREATE TABLE IF NOT EXISTS lifecycle_heads (singleton INTEGER PRIMARY KEY CHECK(singleton=1), context_id TEXT, activation_id TEXT);
                 INSERT OR IGNORE INTO lifecycle_heads VALUES (1,NULL,NULL);
                 CREATE TABLE IF NOT EXISTS installation_contexts (id TEXT PRIMARY KEY, body TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS installation_verification (singleton INTEGER PRIMARY KEY CHECK(singleton=1), observed_at_ms INTEGER NOT NULL, state TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS context_updates (key_hash TEXT PRIMARY KEY, request TEXT NOT NULL, result TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS activation_operations (id TEXT PRIMARY KEY, key_hash TEXT UNIQUE NOT NULL, request TEXT NOT NULL, status TEXT NOT NULL, error TEXT);
                 CREATE TABLE IF NOT EXISTS activations (id TEXT PRIMARY KEY, document TEXT NOT NULL);
@@ -45,7 +52,21 @@ class LifecycleStore:
             row = db.execute("SELECT body FROM installation_contexts WHERE id=?", (context_id,)).fetchone()
         if row is None:
             raise PreparationError("context_not_found", "Installation context not found", "/context_id", 404)
-        return json.loads(row[0])
+        return InstallationContext.parse_raw(row[0]).dict()
+
+    def verification(self, db):
+        return db.execute("SELECT observed_at_ms,state FROM installation_verification WHERE singleton=1").fetchone()
+
+    def installation_state(self, context_id):
+        if not context_id:
+            return None
+        with self.store.connection() as db:
+            observed = self.verification(db)
+        if not observed:
+            return None
+        if observed[1] == "verified" and observed[0] + VERIFICATION_TTL_MS <= int(self.now() * 1000):
+            return "verification_expired"
+        return observed[1]
 
     def declare(self, key, request):
         digest, body = hashlib.sha256(key.encode()).hexdigest(), canonical(request)
@@ -53,7 +74,7 @@ class LifecycleStore:
             db.execute("BEGIN IMMEDIATE")
             prior = db.execute("SELECT request,result FROM context_updates WHERE key_hash=?", (digest,)).fetchone()
             if prior:
-                if prior[0] != body:
+                if prior[0] != body and canonical(InstallationUpdate.parse_raw(prior[0]).dict()) != body:
                     raise PreparationError("idempotency_conflict", "Key belongs to another context update", "/", 409)
                 return json.loads(prior[1])
             heads = self.heads_in(db)
@@ -62,13 +83,37 @@ class LifecycleStore:
             # Identical declarations keep the same fence and do not suspend serving.
             previous = db.execute("SELECT body FROM installation_contexts WHERE id=?", (heads["context_id"],)).fetchone()
             installation = canonical(request["installation"])
-            if previous and previous[0] == installation:
+            unchanged = bool(previous and canonical(InstallationContext.parse_raw(previous[0]).dict()) == installation)
+            observed_at = request.get("observed_at_ms")
+            last_observed = self.verification(db)
+            if observed_at is None and last_observed:
+                raise PreparationError("authority_downgrade", "Runtime verification cannot be removed", "/installation/runtime_state", 409)
+            if observed_at is not None:
+                now = int(self.now() * 1000)
+                suspension = request.get("verification_state")
+                state = suspension or request["installation"]["runtime_state"]
+                if suspension and not unchanged:
+                    raise PreparationError("verification_context_changed", "Suspension requires the current installation body", "/installation", 409)
+                if not now - VERIFICATION_TTL_MS < observed_at <= now + MAX_CLOCK_SKEW_MS:
+                    raise PreparationError("verification_out_of_range", "Runtime observation is too old or ahead of the local clock", "/observed_at_ms", 409)
+                if last_observed and (observed_at < last_observed[0] or (
+                    observed_at == last_observed[0] and (not unchanged or state != last_observed[1])
+                )):
+                    raise PreparationError("verification_superseded", "A newer Runtime observation is already recorded", "/observed_at_ms", 409)
+                db.execute(
+                    "INSERT INTO installation_verification VALUES (1,?,?) ON CONFLICT(singleton) DO UPDATE SET observed_at_ms=excluded.observed_at_ms,state=excluded.state",
+                    (observed_at, state),
+                )
+            if unchanged:
                 context_id = heads["context_id"]
             else:
                 db.execute("INSERT INTO installation_contexts VALUES (?,?)", (context_id, installation))
                 db.execute("UPDATE lifecycle_heads SET context_id=? WHERE singleton=1", (context_id,))
             result = dict(context_id=context_id, installation=request["installation"])
-            db.execute("INSERT INTO context_updates VALUES (?,?,?)", (digest, body, canonical(result)))
+            # Heartbeats use monotonic observation time for replay protection.
+            # Persist receipts for context changes and the legacy API only.
+            if not unchanged or observed_at is None:
+                db.execute("INSERT INTO context_updates VALUES (?,?,?)", (digest, body, canonical(result)))
             return result
 
     def submit(self, key, request):

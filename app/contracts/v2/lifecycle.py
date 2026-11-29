@@ -12,6 +12,16 @@ class InstallationUpdate(Contract):
     expected_context_id: Optional[Name] = Field(...)
     expected_activation_id: Optional[Name] = Field(...)
     installation: InstallationContext
+    observed_at_ms: Optional[conint(strict=True, ge=1)] = None
+    verification_state: Optional[Literal["sources_unavailable"]] = None
+
+    @root_validator(skip_on_failure=True)
+    def runtime_observation(cls, values):
+        if (values["installation"].runtime_state is None) != (values["observed_at_ms"] is None):
+            raise ValueError("Runtime installation updates require an observation timestamp")
+        if values["verification_state"] and values["installation"].runtime_state != "verified":
+            raise ValueError("Only a verified installation can have its verification suspended")
+        return values
 
 
 class Activate(Contract):
