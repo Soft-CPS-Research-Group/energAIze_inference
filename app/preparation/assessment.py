@@ -188,6 +188,13 @@ def check_manifest(config, manifest, snapshot):
         require(aliases.get(name, name) == binding.signal_name, "input_mapping_unsupported", "/bindings/inputs", "Configured binding is not implemented by legacy-1 flattening/aliases")
     for binding in config.bindings.outputs if config.message.adapter_revision == "legacy-1" else []:
         require(channels[binding.channel_id].equipment_id == binding.signal_name, "output_mapping_unsupported", "/bindings/outputs", "Current direct-action profile requires action names equal to equipment IDs; other routing needs iteration 4")
+    equipment = manifest.metadata.get("equipment_by_action")
+    if equipment is not None:
+        require(isinstance(equipment, dict) and set(equipment) == set(actions)
+                and all(channels[b.channel_id].equipment_id == equipment[b.signal_name]
+                        and equipment[b.signal_name] for b in config.bindings.outputs),
+                "output_equipment_mismatch", "/bindings/outputs",
+                "Bound equipment differs from the selected installation inventory")
     physical = {b.signal_name: channels[b.channel_id].physical_bounds for b in config.bindings.outputs}
 
     def within_physical(name, low, high):

@@ -133,6 +133,7 @@ def test_files_cannot_escape_or_bypass_available_hashes(setup, field, code):
 @pytest.mark.parametrize("change,code", [
     ("hash", "manifest_hash_mismatch"), ("version", "manifest_version_unsupported"),
     ("site", "manifest_site_mismatch"), ("agent", "agent_missing"),
+    ("equipment", "output_equipment_mismatch"),
     ("dimension", "dimension_mismatch"), ("encoder", "encoder_count_mismatch"),
     ("order", "input_order_mismatch"), ("strategy", "strategy_contract_unsupported"),
     ("policy", "policy_outputs_invalid"), ("provider", "runtime_mismatch"),
@@ -143,6 +144,7 @@ def test_manifest_and_runtime_contract_rejections(setup, change, code):
     settings, config, request, manifest, bundle, write = setup
     if change == "version": manifest["manifest_version"] = 2
     if change == "site": manifest["metadata"]["site_id"] = "different"
+    if change == "equipment": manifest["metadata"]["equipment_by_action"] = {"EVC01": "wrong-charger"}
     if change == "agent": config["bundle"]["agent_index"] = 9
     if change == "dimension": manifest["agent"]["artifacts"][0]["observation_dimension"] = 2
     if change == "encoder": manifest["environment"]["encoders"] = [[]]

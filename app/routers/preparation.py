@@ -1,6 +1,7 @@
 """Authenticated configuration, candidates and durable local lifecycle."""
 
 import hmac
+from uuid import UUID
 from typing import Union
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Request, Response
@@ -13,7 +14,7 @@ from app.contracts.v1.evaluation import EvaluationRequest, EvaluationResult
 from app.core.errors import ExecutionError, InputError
 from app.dependencies import get_settings
 from app.preparation.models import PrepareCandidate
-from app.preparation.typed_replay import TypedReplay, evaluate as evaluate_typed
+from app.preparation.typed_replay import TypedReplay, TypedStep, step, evaluate as evaluate_typed
 from app.preparation.storage import PreparationError
 
 bearer = HTTPBearer(auto_error=False)
@@ -91,6 +92,11 @@ def evaluate_candidate(candidate_id: str, body: EvaluationRequest, request: Requ
 @router.post("/typed-policy/evaluations")
 def replay_typed(body: TypedReplay, service=Depends(manager)):
     return translate(lambda: evaluate_typed(service, body))
+
+
+@router.post("/typed-policy/sessions/{session}/steps")
+def replay_step(session: UUID, body: TypedStep, service=Depends(manager)):
+    return translate(lambda: step(service, str(session), body))
 
 
 @router.get("/status")

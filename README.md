@@ -135,3 +135,12 @@ With managed preparation configured, POST to `/admin/v1/typed-policy/evaluations
 Each frame carries `site_id`, `frame_id`, `sequence`, `topology_version` and `timestamp_seconds` on one physical clock. In `observations`, key each meter by its manifest binding and provide its `value` array, `unit`, reading time and optional quality. Supply typed `entities`, `health_evidence` and `execution_feedback` (empty arrays when appropriate). Entity owners use the trained building ID. Returned commands include the installation equipment ID, action, physical value, unit and decision timestamp. For a start command the value is boolean.
 
 The `forecasts` object carries `issued_at_seconds`, `received_at_seconds`, `valid_from_seconds`, `interval_seconds` and a `channels` object keyed by the manifest's three forecast bindings. Supply null for an unavailable forecast. Later arrivals cannot inform earlier decisions. This route operates independently of activation and physical dispatch.
+
+For single-step replay, send `bundle`, `manifest_sha256` and one `frame` to
+`POST /admin/v1/typed-policy/sessions/{uuid}/steps`. Keep the session UUID and
+the configuration store across restarts. Retrying the same interval returns its
+stored receipt. Gaps, changed readings for a committed interval and bundle
+changes require correction or a new session. Each new step reconstructs the
+actor from the committed prefix (up to 128 intervals and 8 MiB per sequence).
+Readings with a manifest `observation_sources` entry carry the corresponding
+`source_entity_id`. These endpoints return proposals with `dispatched: false`.

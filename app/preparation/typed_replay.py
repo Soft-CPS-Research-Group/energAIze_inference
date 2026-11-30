@@ -12,7 +12,7 @@ from pydantic import Field, conlist
 from app.contracts.v1.common import Contract
 from app.preparation.bundle import BundleSnapshot, read_json
 from app.preparation.models import Digest, LocalBundle
-from app.preparation.storage import PreparationError
+from app.preparation.storage import PreparationError, canonical
 
 
 class TypedReplay(Contract):
@@ -22,6 +22,11 @@ class TypedReplay(Contract):
 
 
 def evaluate(service, request):
+    with service.work():
+        return _evaluate(service, request)
+
+
+def _evaluate(service, request):
     settings = service.settings
     interpreter = os.getenv("ALGORITHMS_RUNTIME_PYTHON", "")
     if not Path(interpreter).is_absolute() or not Path(interpreter).is_file():
@@ -40,10 +45,7 @@ def evaluate(service, request):
         raise PreparationError(
             "sequence_too_large", "Telemetry sequence exceeds 8 MiB", status=413
         )
-    with (
-        service.work(),
-        TemporaryDirectory(dir=settings.configuration_store_dir) as temp,
-    ):
+    with TemporaryDirectory(prefix="evaluation-typed-", dir=settings.configuration_store_dir) as temp:
         directory = Path(temp)
         root = directory / "bundle"
         snap = BundleSnapshot(
@@ -154,3 +156,92 @@ def evaluate(service, request):
             "commands": commands,
             "dispatched": False,
         }
+
+
+class TypedStep(Contract):
+    bundle: LocalBundle
+    manifest_sha256: Digest
+    frame: dict[str, Any]
+
+
+def step(service, session, request):
+    """Replay a durable prefix; commit only a fully checked new decision."""
+    seq = request.frame.get("sequence")
+    if type(seq) is not int or not 0 <= seq < 2**63 - 1:
+        raise PreparationError(
+            "invalid_sequence", "Expected a nonnegative integer sequence"
+        )
+    try:
+        frame = canonical(request.frame)
+    except ValueError as exc:
+        raise PreparationError(
+            "invalid_telemetry", "Telemetry must contain finite numbers"
+        ) from exc
+    revision = canonical([request.manifest_sha256, request.bundle.dict()])
+    with service.work(), service.store.connection() as db:
+        rows = db.execute(
+            "SELECT * FROM typed_replay_steps WHERE session=? ORDER BY sequence",
+            (session,),
+        ).fetchall()
+        if rows and rows[0]["revision"] != revision:
+            raise PreparationError(
+                "revision_conflict", "Session belongs to another bundle", status=409
+            )
+        for row in rows:
+            if row["sequence"] == seq:
+                if row["frame"] != frame:
+                    raise PreparationError(
+                        "sequence_conflict",
+                        "Interval already has another frame",
+                        status=409,
+                    )
+                return json.loads(row["receipt"])
+        if rows and seq != rows[-1]["sequence"] + 1:
+            raise PreparationError(
+                "sequence_gap", "Expected the next interval", status=409
+            )
+        if len(rows) >= 128:
+            raise PreparationError(
+                "sequence_too_large", "Replay session reached 128 steps", status=413
+            )
+        if (
+            not rows
+            and db.execute(
+                "SELECT count(DISTINCT session) FROM typed_replay_steps"
+            ).fetchone()[0]
+            >= service.settings.max_stored_candidates
+        ):
+            raise PreparationError(
+                "session_limit", "Replay session retention limit reached", status=507
+            )
+        frames = [json.loads(row["frame"]) for row in rows] + [request.frame]
+        result = _evaluate(
+            service,
+            TypedReplay(
+                bundle=request.bundle,
+                manifest_sha256=request.manifest_sha256,
+                frames=frames,
+            ),
+        )
+        commands = result.pop("commands")
+        if any(
+            commands[i] != json.loads(row["receipt"])["commands"]
+            for i, row in enumerate(rows)
+        ):
+            raise PreparationError(
+                "replay_diverged",
+                "Committed commands changed during recovery",
+                status=409,
+            )
+        receipt = {
+            **result,
+            "session": session,
+            "sequence": seq,
+            "replayed_steps": len(rows),
+            "commands": commands[-1],
+        }
+        db.execute(
+            "INSERT INTO typed_replay_steps VALUES (?,?,?,?,?)",
+            (session, seq, revision, frame, canonical(receipt)),
+        )
+        return receipt
