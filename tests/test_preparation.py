@@ -374,12 +374,15 @@ def test_local_reference_rejects_noncanonical_or_escaping_paths(path):
         PrepareCandidate.parse_obj({"schema_version": "preparation.v2-draft", "configuration_revision": "revision", "bundle": {"directory": path}})
 
 
-def test_typed_replay_checks_source_and_site_before_loading(setup, monkeypatch):
+@pytest.mark.parametrize("contract", [
+    "algorithms.typed_site.v1", "algorithms.entity_site.v1", "algorithms.recorded_decisions.v1",
+])
+def test_typed_replay_checks_source_and_site_before_loading(setup, monkeypatch, contract):
     import sys
 
     settings, config, _, manifest, _, write = setup
     monkeypatch.setenv("ALGORITHMS_RUNTIME_PYTHON", sys.executable)
-    manifest["contract"] = "algorithms.typed_site.v1"
+    manifest["contract"] = contract
     manifest["metadata"]["site_id"] = "elsewhere"
     write()
     req = {"bundle": {"directory": "one"}, "manifest_sha256": config["bundle"]["manifest_sha256"], "frames": [{}]}

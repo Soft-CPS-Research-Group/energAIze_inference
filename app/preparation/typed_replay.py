@@ -15,6 +15,13 @@ from app.preparation.models import Digest, LocalBundle
 from app.preparation.storage import PreparationError, canonical
 
 
+WORKERS = {
+    "algorithms.typed_site.v1": "algorithms.ti_marl.runtime.site_delivery",
+    "algorithms.recorded_decisions.v1": "algorithms.export.recorded",
+    "algorithms.entity_site.v1": "algorithms.export.entity_delivery",
+}
+
+
 class TypedReplay(Contract):
     bundle: LocalBundle
     manifest_sha256: Digest
@@ -63,7 +70,7 @@ def _evaluate(service, request):
             )
         metadata = manifest.get("metadata") or {}
         if (
-            manifest.get("contract") != "algorithms.typed_site.v1"
+            manifest.get("contract") not in WORKERS
             or metadata.get("site_id") != settings.installation_site_id
             or name != "artifact_manifest.json"
         ):
@@ -72,13 +79,15 @@ def _evaluate(service, request):
                 "Expected a typed delivery for this installation",
             )
         files = metadata.get("delivery_files")
-        if not isinstance(files, dict) or set(files) != {
+        if not isinstance(files, dict) or (manifest["contract"] == "algorithms.typed_site.v1" and set(files) != {
             "actor.pth",
             f"interfaces/{metadata.get('training_building')}.yaml",
-        }:
+        }):
             raise PreparationError(
                 "inventory_invalid", "Invalid typed policy inventory"
             )
+        if manifest["contract"] == "algorithms.recorded_decisions.v1" and set(files) != {"site.jsonl.gz"}:
+            raise PreparationError("inventory_invalid", "Invalid offline reference inventory")
         for path, expected in files.items():
             snap.copy(path)
             if snap.hashes[path] != expected:
@@ -95,6 +104,10 @@ def run_typed(root, directory, settings, manifest, manifest_sha256, data, frame_
     device = (manifest.get("execution") or {}).get("device")
     if device not in ("cpu", "gpu"):
         raise PreparationError("device_invalid", "Unknown typed actor device")
+    entity = manifest["contract"] == "algorithms.entity_site.v1"
+    recorded = manifest["contract"] == "algorithms.recorded_decisions.v1"
+    if (entity or recorded) and device != "cpu":
+        raise PreparationError("device_invalid", "The entity runtime requires CPU")
     env = {
         k: os.environ[k]
         for k in (
@@ -117,7 +130,7 @@ def run_typed(root, directory, settings, manifest, manifest_sha256, data, frame_
                 interpreter,
                 "-I",
                 "-m",
-                "algorithms.ti_marl.runtime.site_delivery",
+                WORKERS[manifest["contract"]],
                 str(root),
                 str(output),
             ],
@@ -159,7 +172,7 @@ def run_typed(root, directory, settings, manifest, manifest_sha256, data, frame_
     return {
         "site_id": settings.installation_site_id,
         "manifest_sha256": manifest_sha256,
-        "backend": "torch_cuda" if device == "gpu" else "torch_cpu",
+        "backend": "offline_recording" if recorded else "algorithms_entity_cpu" if entity else ("torch_cuda" if device == "gpu" else "torch_cpu"),
         "commands": commands,
         "dispatched": False,
     }

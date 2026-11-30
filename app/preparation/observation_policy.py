@@ -47,7 +47,7 @@ def write_summary(root, summary):
 
 
 def run(service, directory, manifest, digest, frames):
-    if manifest.get("contract") == "algorithms.typed_site.v1":
+    if manifest.get("contract") in {"algorithms.typed_site.v1", "algorithms.entity_site.v1"}:
         with TemporaryDirectory(dir=service.store.root) as temp:
             return run_typed(
                 directory,
@@ -59,9 +59,9 @@ def run(service, directory, manifest, digest, frames):
                 len(frames),
             )
     parsed = Manifest.parse_obj(manifest)
-    if parsed.agent.format not in ("algorithms_bundle", "rule_based"):
+    if parsed.agent.format not in ("onnx", "algorithms_bundle", "rule_based"):
         raise PreparationError(
-            "policy_format", "Expected a projected rule-based controller"
+            "policy_format", "Expected a projected site controller"
         )
     artifact = parsed.get_artifact(0)
     if artifact.format != parsed.agent.format or len(parsed.agent.artifacts) != 1:
@@ -71,7 +71,7 @@ def run(service, directory, manifest, digest, frames):
         if sidecar not in parsed.metadata["delivery_files"]:
             raise ValueError("Policy configuration is outside the sealed inventory")
         sealed_path(directory, sidecar)
-    engine = ArtifactRuntimeFactory(service.settings.onnx_execution_providers).build(
+    engine = ArtifactRuntimeFactory(service.settings.onnx_execution_providers, getattr(service.settings, "tensorrt_enabled", False)).build(
         parsed, directory, 0, {}
     )
     try:
@@ -127,7 +127,7 @@ def select_policy(service, request):
         if meta["site_id"] != service.settings.installation_site_id:
             raise ValueError("Bundle belongs to a different house")
         if (
-            manifest.get("contract") == "algorithms.typed_site.v1"
+            manifest.get("contract") in {"algorithms.typed_site.v1", "algorithms.entity_site.v1"}
             and meta.get("training_site_id") != meta["site_id"]
         ):
             raise ValueError("Typed actor was trained for a different house")

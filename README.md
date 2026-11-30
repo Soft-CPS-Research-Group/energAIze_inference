@@ -144,3 +144,12 @@ changes require correction or a new session. Each new step reconstructs the
 actor from the committed prefix (up to 128 intervals and 8 MiB per sequence).
 Readings with a manifest `observation_sources` entry carry the corresponding
 `source_entity_id`. These endpoints return proposals with `dispatched: false`.
+
+
+O mesmo endpoint de avaliação aceita `algorithms.entity_site.v1` para comparadores
+do Algorithms. A configuração da entrega indica os edifícios e os canais necessários.
+Cada pedido leva as observações por nome e o estado das entidades no instante da
+decisão, incluindo as previsões emitidas. O backend CPU devolve as propostas para o
+equipamento associado à casa. Para consultar o oráculo, `algorithms.recorded_decisions.v1`
+recebe o identificador da casa e o intervalo absoluto do ensaio. A API devolve as
+ações registadas com `dispatched: false`.
