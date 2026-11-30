@@ -390,3 +390,31 @@ def test_typed_replay_checks_source_and_site_before_loading(setup, monkeypatch):
         req["manifest_sha256"] = "0" * 64
         assert client.post(endpoint, json=req, headers=AUTH).json()["detail"]["code"] == "manifest_hash_mismatch"
         assert not client.get("/health").json()["configured"]
+
+
+def test_house_observation_summary_and_stale_switch_do_not_activate(setup):
+    from uuid import uuid4
+    import shutil
+
+    settings, _, _, manifest, bundle, write = setup
+    manifest["agent"]["format"] = "rule_based"
+    manifest["metadata"]["delivery_files"] = {"policy.json": hashlib.sha256((bundle / "policy.json").read_bytes()).hexdigest()}
+    manifest["metadata"]["equipment_by_action"] = {"EVC01": "charger-1"}
+    write()
+    route = "/admin/v1/observation-policy"
+    request = dict(upload=str(uuid4()), choice="a" * 64, digest=hashlib.sha256((bundle / "artifact_manifest.json").read_bytes()).hexdigest(), previous=None)
+    app = create_app(config=settings, service=make_service(), gpu_probe=lambda: False)
+    with TestClient(app) as client:
+        shutil.copytree(bundle, settings.configuration_store_dir / ("incoming-" + request["upload"]))
+        assert client.get(route).status_code == 401
+        response = client.put(route, headers=AUTH, json=request)
+        assert response.status_code == 200, response.text
+        assert client.put(route, headers=AUTH, json=request).status_code == 409
+        assert client.post(route + "/evaluations", headers=AUTH, json={
+            "choice": request["choice"], "frames": [{"site_id": "other", "features": {}}]}).status_code == 422
+        response = client.post(route + "/evaluations", headers=AUTH, json={"choice": request["choice"],
+            "frames": [{"site_id": "example-house", "features": {"non_shiftable_load": 1}}]})
+        assert response.json()["commands"][0][0]["value"] == 2
+        assert response.json()["dispatched"] is False
+        assert client.get(route, headers=AUTH).json()["last_frames"] == 1
+        assert client.get("/admin/v1/status", headers=AUTH).json()["lifecycle"]["activation_id"] is None

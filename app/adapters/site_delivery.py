@@ -36,7 +36,7 @@ def check_files(manifest, root, artifact):
     if artifact.format == "algorithms_bundle":
         if files[artifact.path] != manifest.metadata.get("source_manifest_sha256"):
             raise ValueError("Source bundle identity differs from the delivery")
-    elif artifact.config.get("parity_path") not in files:
+    elif artifact.format != "rule_based" and artifact.config.get("parity_path") not in files:
         raise ValueError("Missing sealed reference actions")
 
 

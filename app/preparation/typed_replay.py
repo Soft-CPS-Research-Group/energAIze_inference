@@ -85,77 +85,84 @@ def _evaluate(service, request):
                 raise PreparationError(
                     "hash_mismatch", f"Typed policy file changed: {path}"
                 )
-        device = (manifest.get("execution") or {}).get("device")
-        if device not in ("cpu", "gpu"):
-            raise PreparationError("device_invalid", "Unknown typed actor device")
-        env = {
-            k: os.environ[k]
-            for k in (
-                "PATH",
-                "LD_LIBRARY_PATH",
-                "OMP_NUM_THREADS",
-                "MKL_NUM_THREADS",
-                "TZ",
-                "LANG",
-                "CUDA_VISIBLE_DEVICES",
-            )
-            if k in os.environ
-        }
-        if device == "cpu":
-            env["CUDA_VISIBLE_DEVICES"] = ""
-        output = directory / "actions.json"
-        try:
-            process = subprocess.run(
-                [
-                    interpreter,
-                    "-I",
-                    "-m",
-                    "algorithms.ti_marl.runtime.site_delivery",
-                    str(root),
-                    str(output),
-                ],
-                input=data,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                cwd=temp,
-                env=env,
-                timeout=120,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise PreparationError(
-                "typed_replay_timeout", "Replay exceeded the time budget", status=503
-            ) from exc
-        except OSError as exc:
-            raise PreparationError(
-                "typed_runtime_unavailable",
-                "Could not start the configured interpreter",
-                status=503,
-            ) from exc
-        if process.returncode:
-            raise PreparationError(
-                "typed_replay_failed",
-                "Typed policy rejected the sequence or the requested backend was unavailable",
-            )
-        commands = json.loads(output.read_bytes())
-        if isinstance(commands, dict) and "input_error" in commands:
-            raise PreparationError(
-                "invalid_typed_frame",
-                commands["input_error"],
-                f"/frames/{commands['frame']}",
-            )
-        if not isinstance(commands, list) or len(commands) != len(request.frames):
-            raise PreparationError(
-                "invalid_typed_result",
-                "Runtime returned an incomplete sequence",
-                status=503,
-            )
-        return {
-            "site_id": settings.installation_site_id,
-            "manifest_sha256": request.manifest_sha256,
-            "backend": "torch_cuda" if device == "gpu" else "torch_cpu",
-            "commands": commands,
-            "dispatched": False,
-        }
+        return run_typed(root, directory, settings, manifest, request.manifest_sha256, data, len(request.frames))
+
+
+def run_typed(root, directory, settings, manifest, manifest_sha256, data, frame_count):
+    interpreter = os.getenv("ALGORITHMS_RUNTIME_PYTHON", "")
+    if not Path(interpreter).is_absolute() or not Path(interpreter).is_file():
+        raise PreparationError("typed_runtime_unavailable", "Configure the Algorithms interpreter", status=503)
+    device = (manifest.get("execution") or {}).get("device")
+    if device not in ("cpu", "gpu"):
+        raise PreparationError("device_invalid", "Unknown typed actor device")
+    env = {
+        k: os.environ[k]
+        for k in (
+            "PATH",
+            "LD_LIBRARY_PATH",
+            "OMP_NUM_THREADS",
+            "MKL_NUM_THREADS",
+            "TZ",
+            "LANG",
+            "CUDA_VISIBLE_DEVICES",
+        )
+        if k in os.environ
+    }
+    if device == "cpu":
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    output = directory / "actions.json"
+    try:
+        process = subprocess.run(
+            [
+                interpreter,
+                "-I",
+                "-m",
+                "algorithms.ti_marl.runtime.site_delivery",
+                str(root),
+                str(output),
+            ],
+            input=data,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            cwd=directory,
+            env=env,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PreparationError(
+            "typed_replay_timeout", "Replay exceeded the time budget", status=503
+        ) from exc
+    except OSError as exc:
+        raise PreparationError(
+            "typed_runtime_unavailable",
+            "Could not start the configured interpreter",
+            status=503,
+        ) from exc
+    if process.returncode:
+        raise PreparationError(
+            "typed_replay_failed",
+            "Typed policy rejected the sequence or the requested backend was unavailable",
+        )
+    commands = json.loads(output.read_bytes())
+    if isinstance(commands, dict) and "input_error" in commands:
+        raise PreparationError(
+            "invalid_typed_frame",
+            commands["input_error"],
+            f"/frames/{commands['frame']}",
+        )
+    if not isinstance(commands, list) or len(commands) != frame_count:
+        raise PreparationError(
+            "invalid_typed_result",
+            "Runtime returned an incomplete sequence",
+            status=503,
+        )
+    return {
+        "site_id": settings.installation_site_id,
+        "manifest_sha256": manifest_sha256,
+        "backend": "torch_cuda" if device == "gpu" else "torch_cpu",
+        "commands": commands,
+        "dispatched": False,
+    }
 
 
 class TypedStep(Contract):

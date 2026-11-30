@@ -13,6 +13,7 @@ from app.contracts.v1.lifecycle import OperationReceipt
 from app.contracts.v1.evaluation import EvaluationRequest, EvaluationResult
 from app.core.errors import ExecutionError, InputError
 from app.dependencies import get_settings
+from app.preparation import observation_policy
 from app.preparation.models import PrepareCandidate
 from app.preparation.typed_replay import TypedReplay, TypedStep, step, evaluate as evaluate_typed
 from app.preparation.storage import PreparationError
@@ -129,3 +130,19 @@ def get_activation(activation_id: str, service=Depends(manager)):
     state = service.lifecycle.status()
     return {**document, "state": "active" if state["activation_id"] == activation_id else "superseded",
             "usable": state["ready"] and state["activation_id"] == activation_id}
+
+
+
+@router.get("/observation-policy")
+def observation_selection(service=Depends(manager)):
+    return observation_policy.selected(service)
+
+
+@router.put("/observation-policy")
+def select_observation(body: observation_policy.SelectObservation, service=Depends(manager)):
+    return translate(lambda: observation_policy.checked(lambda: observation_policy.select_policy(service, body)))
+
+
+@router.post("/observation-policy/evaluations")
+def evaluate_observation(body: observation_policy.ObservationFrames, service=Depends(manager)):
+    return translate(lambda: observation_policy.checked(lambda: observation_policy.evaluate(service, body)))

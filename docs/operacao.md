@@ -174,3 +174,13 @@ Percepta sintéticas; não envia comandos a equipamentos nem configura o produto
 - **Consultar o estado:** `GET /health` verifica o processo; `GET /ready` indica se pode servir. Usar `GET /admin/v1/status` para estado local, `GET /admin/v1/installation` para o contexto e `GET /admin/v1/activations/{id}` para uma ativação. Após timeout, consultar a operação: o prazo impede publicação tardia, mas não interrompe à força código nativo.
 - **Interpretar erros:** 400 indica entrada consumida inválida; 401, autenticação; 409, conflito de revisão/estado; 422, contrato ou perfil incompatível; 429, capacidade concorrente esgotada; 503, indisponibilidade; 507, limite de armazenamento/histórico. Uma falha nativa pode devolver 500. Consultar também o resultado das operações assíncronas.
 - **Dimensionar:** por omissão, quatro preparações pendentes/em curso, 64 registos de candidatos, 512 MiB por cópia, 4 GiB para snapshots e quatro inferências concorrentes. As definições correspondentes são `MAX_PENDING_PREPARATIONS`, `MAX_STORED_CANDIDATES`, `MAX_CANDIDATE_BYTES`, `MAX_SNAPSHOT_STORAGE_BYTES` e `MAX_CONCURRENT_INFERENCES`. Estes valores não limitam toda a memória consumida por um modelo.
+
+### Avaliação da política escolhida no REC Manager
+
+A seleção de observação da casa fica no diretório persistente da instância.
+`GET /admin/v1/observation-policy` devolve a revisão, o backend e a última avaliação.
+`POST /admin/v1/observation-policy/evaluations` recebe `choice` e uma sequência
+de até 128 `frames`. Para TI-MARL V2, cada frame segue o manifesto tipado. Para
+um RBC, inclui `site_id` e `features` nas unidades e na ordem temporal do treino.
+Cada avaliação começa no estado inicial da política e devolve propostas por equipamento.
+A ativação usada pelos ciclos do Percepta tem um ciclo de vida independente.
