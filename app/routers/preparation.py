@@ -13,6 +13,7 @@ from app.contracts.v1.evaluation import EvaluationRequest, EvaluationResult
 from app.core.errors import ExecutionError, InputError
 from app.dependencies import get_settings
 from app.preparation.models import PrepareCandidate
+from app.preparation.typed_replay import TypedReplay, evaluate as evaluate_typed
 from app.preparation.storage import PreparationError
 
 bearer = HTTPBearer(auto_error=False)
@@ -85,6 +86,11 @@ def evaluate_candidate(candidate_id: str, body: EvaluationRequest, request: Requ
         raise HTTPException(500, detail=exc.document()) from exc
     result["request_id"] = getattr(request.state, "request_id", None)
     return result
+
+
+@router.post("/typed-policy/evaluations")
+def replay_typed(body: TypedReplay, service=Depends(manager)):
+    return translate(lambda: evaluate_typed(service, body))
 
 
 @router.get("/status")

@@ -127,3 +127,11 @@ containers deste ensaio foram removidos; VPN, drivers, worker e piloto preservad
 ```
 
 Os [exemplos](examples) e os [pedidos Postman](postman) acompanham o código. O histórico das iterações e das suas verificações está nas [evidências da entrega](https://linear.app/softcps/document/inferencia-evidencias-das-iteracoes-1-6-e-integracao-pendente-236cd094e956).
+
+### Replay TI-MARL V2 house telemetry
+
+With managed preparation configured, POST to `/admin/v1/typed-policy/evaluations` with the admin bearer token, `bundle.directory` relative to the approved bundle root, its `manifest_sha256`, and 1–128 consecutive `frames` in chronological order. Each request starts fresh and returns proposals only. Keep the full sequence for reproducibility. The actor uses the pinned `ALGORITHMS_RUNTIME_PYTHON`. GPU deliveries need a CUDA-enabled PyTorch installation on the destination. The reservation solver runs on CPU.
+
+Each frame carries `site_id`, `frame_id`, `sequence`, `topology_version` and `timestamp_seconds` on one physical clock. In `observations`, key each meter by its manifest binding and provide its `value` array, `unit`, reading time and optional quality. Supply typed `entities`, `health_evidence` and `execution_feedback` (empty arrays when appropriate). Entity owners use the trained building ID. Returned commands include the installation equipment ID, action, physical value, unit and decision timestamp. For a start command the value is boolean.
+
+The `forecasts` object carries `issued_at_seconds`, `received_at_seconds`, `valid_from_seconds`, `interval_seconds` and a `channels` object keyed by the manifest's three forecast bindings. Supply null for an unavailable forecast. Later arrivals cannot inform earlier decisions. This route operates independently of activation and physical dispatch.

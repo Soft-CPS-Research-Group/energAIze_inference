@@ -370,3 +370,21 @@ def test_local_reference_rejects_noncanonical_or_escaping_paths(path):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         PrepareCandidate.parse_obj({"schema_version": "preparation.v2-draft", "configuration_revision": "revision", "bundle": {"directory": path}})
+
+
+def test_typed_replay_checks_source_and_site_before_loading(setup, monkeypatch):
+    import sys
+
+    settings, config, _, manifest, _, write = setup
+    monkeypatch.setenv("ALGORITHMS_RUNTIME_PYTHON", sys.executable)
+    manifest["contract"] = "algorithms.typed_site.v1"
+    manifest["metadata"]["site_id"] = "elsewhere"
+    write()
+    req = {"bundle": {"directory": "one"}, "manifest_sha256": config["bundle"]["manifest_sha256"], "frames": [{}]}
+    with TestClient(create_app(config=settings)) as client:
+        endpoint = "/admin/v1/typed-policy/evaluations"
+        assert client.post(endpoint, json=req).status_code == 401
+        assert client.post(endpoint, json=req, headers=AUTH).json()["detail"]["code"] == "incompatible_typed_site"
+        req["manifest_sha256"] = "0" * 64
+        assert client.post(endpoint, json=req, headers=AUTH).json()["detail"]["code"] == "manifest_hash_mismatch"
+        assert not client.get("/health").json()["configured"]
