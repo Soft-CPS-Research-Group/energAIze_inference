@@ -1,4 +1,4 @@
-"""Authenticated, proposal-only replay of a sealed single-site TI-MARL delivery."""
+"""Authenticated replay of sealed site policies and dated reference decisions."""
 
 import json
 import os
@@ -28,20 +28,13 @@ class TypedReplay(Contract):
     frames: conlist(dict[str, Any], min_items=1, max_items=128) = Field(...)
 
 
-def evaluate(service, request):
+def evaluate(service, request, *, allow_vectors=False):
     with service.work():
-        return _evaluate(service, request)
+        return _evaluate(service, request, allow_vectors=allow_vectors)
 
 
-def _evaluate(service, request):
+def _evaluate(service, request, *, allow_vectors=False):
     settings = service.settings
-    interpreter = os.getenv("ALGORITHMS_RUNTIME_PYTHON", "")
-    if not Path(interpreter).is_absolute() or not Path(interpreter).is_file():
-        raise PreparationError(
-            "typed_runtime_unavailable",
-            "Configure the Algorithms interpreter",
-            status=503,
-        )
     try:
         data = json.dumps(request.frames, allow_nan=False).encode()
     except ValueError as exc:
@@ -69,31 +62,40 @@ def _evaluate(service, request):
                 "Typed manifest differs from selected revision",
             )
         metadata = manifest.get("metadata") or {}
+        contract = manifest.get("contract")
+        vector = allow_vectors and contract is None and manifest.get("agent", {}).get("format") in {
+            "onnx", "rule_based", "algorithms_bundle"
+        }
         if (
-            manifest.get("contract") not in WORKERS
+            (contract not in WORKERS and not vector)
             or metadata.get("site_id") != settings.installation_site_id
             or name != "artifact_manifest.json"
+            or manifest.get("manifest_version") != 1
         ):
-            raise PreparationError(
-                "incompatible_typed_site",
-                "Expected a typed delivery for this installation",
-            )
+            raise PreparationError("incompatible_typed_site", "Expected a site delivery for this installation")
         files = metadata.get("delivery_files")
-        if not isinstance(files, dict) or (manifest["contract"] == "algorithms.typed_site.v1" and set(files) != {
-            "actor.pth",
-            f"interfaces/{metadata.get('training_building')}.yaml",
-        }):
-            raise PreparationError(
-                "inventory_invalid", "Invalid typed policy inventory"
+        if not isinstance(files, dict) or not files:
+            raise PreparationError("inventory_invalid", "Missing site delivery inventory")
+        if vector:
+            from app.preparation.observation_policy import run
+
+            snap.collect(request.manifest_sha256)
+            if set(snap.hashes) != {name, *files}:
+                raise PreparationError("inventory_invalid", "Policy references a file outside its sealed inventory")
+            receipt = run(
+                service, root, manifest, request.manifest_sha256, request.frames, alias_path=snap.alias
             )
-        if manifest["contract"] == "algorithms.recorded_decisions.v1" and set(files) != {"site.jsonl.gz"}:
+            return {"site_id": metadata["site_id"], "manifest_sha256": request.manifest_sha256, **receipt}
+        if contract == "algorithms.typed_site.v1" and set(files) != {
+            "actor.pth", f"interfaces/{metadata.get('training_building')}.yaml",
+        }:
+            raise PreparationError("inventory_invalid", "Invalid typed policy inventory")
+        if contract == "algorithms.recorded_decisions.v1" and set(files) != {"site.jsonl.gz"}:
             raise PreparationError("inventory_invalid", "Invalid offline reference inventory")
         for path, expected in files.items():
             snap.copy(path)
             if snap.hashes[path] != expected:
-                raise PreparationError(
-                    "hash_mismatch", f"Typed policy file changed: {path}"
-                )
+                raise PreparationError("hash_mismatch", f"Policy file changed: {path}")
         return run_typed(root, directory, settings, manifest, request.manifest_sha256, data, len(request.frames))
 
 
@@ -184,7 +186,7 @@ class TypedStep(Contract):
     frame: dict[str, Any]
 
 
-def step(service, session, request):
+def step(service, session, request, *, allow_vectors=False):
     """Replay a durable prefix; commit only a fully checked new decision."""
     seq = request.frame.get("sequence")
     if type(seq) is not int or not 0 <= seq < 2**63 - 1:
@@ -242,6 +244,7 @@ def step(service, session, request):
                 manifest_sha256=request.manifest_sha256,
                 frames=frames,
             ),
+            allow_vectors=allow_vectors,
         )
         commands = result.pop("commands")
         if any(

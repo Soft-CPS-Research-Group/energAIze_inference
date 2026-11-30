@@ -90,9 +90,23 @@ def evaluate_candidate(candidate_id: str, body: EvaluationRequest, request: Requ
     return result
 
 
+@router.post("/policy/evaluations")
+def replay_policy(body: TypedReplay, service=Depends(manager)):
+    return translate(lambda: observation_policy.checked(
+        lambda: evaluate_typed(service, body, allow_vectors=True)
+    ))
+
+
 @router.post("/typed-policy/evaluations")
 def replay_typed(body: TypedReplay, service=Depends(manager)):
     return translate(lambda: evaluate_typed(service, body))
+
+
+@router.post("/policy/sessions/{session}/steps")
+def replay_policy_step(session: UUID, body: TypedStep, service=Depends(manager)):
+    return translate(lambda: observation_policy.checked(
+        lambda: step(service, str(session), body, allow_vectors=True)
+    ))
 
 
 @router.post("/typed-policy/sessions/{session}/steps")

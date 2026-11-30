@@ -43,7 +43,7 @@ def test_session_recovers_committed_prefix_after_restart(tmp_path, monkeypatch):
         return SimpleNamespace(store=LocalStore(tmp_path), work=nullcontext,
                                settings=SimpleNamespace(max_stored_candidates=2))
 
-    def evaluate(_, request):
+    def evaluate(_, request, *, allow_vectors=False):
         return {"commands": [sum(f["energy"] for f in request.frames[:i+1])
                              for i in range(len(request.frames))], "dispatched": False}
 

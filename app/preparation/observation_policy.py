@@ -12,6 +12,7 @@ from uuid import UUID
 
 from pydantic import Field, conlist
 
+from app.adapters.bundles import _load_alias_overrides
 from app.adapters.runtime_factory import ArtifactRuntimeFactory
 from app.adapters.site_delivery import sealed_path
 from app.contracts.v1.common import Contract
@@ -46,7 +47,7 @@ def write_summary(root, summary):
     os.replace(pointer, root / "selected-observation.json")
 
 
-def run(service, directory, manifest, digest, frames):
+def run(service, directory, manifest, digest, frames, *, alias_path=None):
     if manifest.get("contract") in {"algorithms.typed_site.v1", "algorithms.entity_site.v1"}:
         with TemporaryDirectory(dir=service.store.root) as temp:
             return run_typed(
@@ -71,9 +72,16 @@ def run(service, directory, manifest, digest, frames):
         if sidecar not in parsed.metadata["delivery_files"]:
             raise ValueError("Policy configuration is outside the sealed inventory")
         sealed_path(directory, sidecar)
-    engine = ArtifactRuntimeFactory(service.settings.onnx_execution_providers, getattr(service.settings, "tensorrt_enabled", False)).build(
-        parsed, directory, 0, {}
-    )
+    alias_path = alias_path or parsed.metadata.get("alias_mapping_path")
+    aliases = {}
+    if alias_path is not None:
+        if alias_path not in parsed.metadata["delivery_files"]:
+            raise ValueError("Observation aliases must be in the sealed inventory")
+        aliases = _load_alias_overrides(sealed_path(directory, alias_path), 0)
+    engine = ArtifactRuntimeFactory(
+        service.settings.onnx_execution_providers,
+        getattr(service.settings, "tensorrt_enabled", False),
+    ).build(parsed, directory, 0, aliases)
     try:
         actions = parsed.get_action_names(0)
         targets = parsed.metadata["equipment_by_action"]
@@ -83,7 +91,15 @@ def run(service, directory, manifest, digest, frames):
         for frame in frames:
             if frame["site_id"] != service.settings.installation_site_id:
                 raise ValueError("Frame belongs to a different house")
-            values = engine.propose(frame["features"])
+            features = frame["features"]
+            if not isinstance(features, dict):
+                raise ValueError("Vector features must be keyed by observation name")
+            if (
+                "sequence" in frame and "episode_step" in features
+                and features["episode_step"] != frame["sequence"]
+            ):
+                raise ValueError("Feature episode_step differs from physical sequence")
+            values = engine.propose(features)
             proposals.append(
                 [
                     {

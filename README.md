@@ -14,6 +14,13 @@ docker build -f Dockerfile.algorithms --build-context algorithms_wheel=/path/to/
 For the worker, bind `episode_step` to the physical decision sequence and deliver every interval, in order. Rebuild its state after a restart by replaying from the exported start. The default startup and response timeout is 60 seconds, configurable via `ALGORITHMS_RUNTIME_TIMEOUT_SECONDS`. Preparation and activation leave installation permissions, safety checks and equipment routing in control of the site.
 
 
+### Avaliar um bundle de qualquer comparador
+
+Envie `bundle.directory`, `manifest_sha256` e `frames` a `POST /admin/v1/policy/evaluations` com autenticação administrativa. O manifesto seleciona o backend. Os modelos ONNX e as regras vetoriais recebem `features`; os comparadores por equipamento recebem `observations` e `entity_frame`. O GNN-DT precisa da medição da potência aplicada aos carregadores e do resultado do intervalo anterior. O MPC usa as previsões disponíveis nessa decisão. Para o oráculo histórico bastam `site_id` e o intervalo absoluto em `sequence`.
+
+Para repetir o ensaio passo a passo, use `POST /admin/v1/policy/sessions/{uuid}/steps` com `frame` no singular e uma sequência consecutiva. A sessão recupera o histórico após reinício e identifica repetições da mesma decisão. O limite é de 128 passos e 8 MiB de entradas por replay. Estas rotas devolvem propostas em modo de observação. O wheel da revisão do Algorithms está no artefacto de CI `algorithms-runtime-<SHA>` para o build indicado acima.
+
+
 Serviço HTTP que executa um algoritmo para uma instalação. Recebe observações e previsões do Percepta, prepara as entradas esperadas pelo algoritmo e devolve uma decisão. No modo gerido, a resposta identifica a instalação e a versão em execução e explica as correções aplicadas aos valores propostos. Quem recebe a decisão é responsável por a guardar ou a encaminhar para o equipamento.
 
 ## Escolher o modo de execução

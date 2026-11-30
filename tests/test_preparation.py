@@ -421,3 +421,40 @@ def test_house_observation_summary_and_stale_switch_do_not_activate(setup):
         assert response.json()["dispatched"] is False
         assert client.get(route, headers=AUTH).json()["last_frames"] == 1
         assert client.get("/admin/v1/status", headers=AUTH).json()["lifecycle"]["activation_id"] is None
+
+
+def test_generic_policy_api_replays_sealed_vector_bundle_after_restart(setup, monkeypatch):
+    from uuid import uuid4
+
+    settings, _, _, manifest, bundle, write = setup
+    monkeypatch.delenv("ALGORITHMS_RUNTIME_PYTHON", raising=False)
+    manifest["agent"]["format"] = "rule_based"
+    manifest["metadata"].update(
+        delivery_files={"policy.json": hashlib.sha256((bundle / "policy.json").read_bytes()).hexdigest()},
+        equipment_by_action={"EVC01": "charger-1"},
+    )
+    aliases = bundle / "aliases.json"
+    aliases.write_text('{"house_meter_kw":"non_shiftable_load"}')
+    manifest["metadata"]["delivery_files"]["aliases.json"] = hashlib.sha256(aliases.read_bytes()).hexdigest()
+    manifest["metadata"]["alias_mapping_path"] = "aliases.json"
+    write()
+    revision = hashlib.sha256((bundle / "artifact_manifest.json").read_bytes()).hexdigest()
+    source = {"bundle": {"directory": "one"}, "manifest_sha256": revision}
+    frame = {"site_id": "example-house", "sequence": 0, "features": {"house_meter_kw": 1}}
+    route = "/admin/v1/policy"
+    session = f"{route}/sessions/{uuid4()}/steps"
+    with TestClient(create_app(config=settings)) as api:
+        result = api.post(route + "/evaluations", headers=AUTH, json={**source, "frames": [frame]})
+        assert result.status_code == 200, result.text
+        command = result.json()["commands"][0]
+        assert command == [{"equipment_id": "charger-1", "action": "EVC01", "value": 2}]
+        assert result.json()["dispatched"] is False
+        first = api.post(session, headers=AUTH, json={**source, "frame": frame})
+        assert first.status_code == 200, first.text
+    with TestClient(create_app(config=settings)) as api:
+        assert api.post(session, headers=AUTH, json={**source, "frame": frame}).json() == first.json()
+        second = api.post(session, headers=AUTH, json={**source, "frame": {**frame, "sequence": 1}})
+        assert second.json()["commands"] == command
+        (bundle / "policy.json").write_text("{}")
+        invalid = api.post(route + "/evaluations", headers=AUTH, json={**source, "frames": [frame]})
+        assert invalid.status_code == 422 and invalid.json()["detail"]["code"] == "hash_mismatch"
