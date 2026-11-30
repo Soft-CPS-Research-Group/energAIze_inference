@@ -86,6 +86,13 @@ class BundleSnapshot:
         if type(payload.get("manifest_version")) is not int or payload["manifest_version"] != 1:
             raise PreparationError("manifest_version_unsupported", "Only explicit manifest_version 1 is supported", "/manifest/manifest_version")
         manifest = Manifest.parse_obj(payload)
+        inventory = manifest.metadata.get("delivery_files", {})
+        if not isinstance(inventory, dict):
+            raise PreparationError("inventory_invalid", "Delivery inventory must map paths to hashes", "/bundle/files")
+        for path, expected in inventory.items():
+            self.copy(path)
+            if self.hashes[path] != expected:
+                raise PreparationError("hash_mismatch", "Delivery file differs from the export", f"/bundle/files/{path}")
         alias = self.reference.alias_file or manifest.metadata.get("alias_mapping_path")
         self.alias = alias
         if alias:

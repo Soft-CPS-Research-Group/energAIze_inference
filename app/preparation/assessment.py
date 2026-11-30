@@ -106,9 +106,14 @@ def check_manifest(config, manifest, snapshot):
     require(manifest.environment.topology_mode in (None, "fixed") and not manifest.environment.entity_encoding, "topology_unsupported", "/manifest/environment", "Dynamic/entity metadata requires a dedicated preparation adapter")
     artifact = manifest.get_artifact(config.bundle.agent_index)
     runtime = artifact.format or "onnx"
-    require(runtime in ("onnx", "rule_based") and runtime == config.bundle.runtime, "runtime_mismatch", "/bundle/runtime", "Runtime is unsupported or differs from the manifest")
+    require(runtime in ("onnx", "rule_based", "algorithms_bundle") and runtime == config.bundle.runtime, "runtime_mismatch", "/bundle/runtime", "Runtime is unsupported or differs from the manifest")
     names = manifest.get_observation_names(artifact.agent_index)
     actions = manifest.get_action_names(artifact.agent_index)
+    conversions = manifest.metadata.get("action_conversions", {})
+    if conversions:
+        units = {item.name: item.meaning.unit for item in config.bundle.outputs}
+        require(all(units.get(k) == v.get("target_unit") for k, v in conversions.items()),
+                "output_unit_mismatch", "/bundle/outputs", "Bound channel unit differs from the model conversion")
     require(names == [r.name for r in config.bundle.inputs] and len(set(names)) == len(names), "input_order_mismatch", "/manifest/environment/observation_names", "Input names/order differ from the declared interface")
     require(actions == [r.name for r in config.bundle.outputs] and len(set(actions)) == len(actions), "output_order_mismatch", "/manifest/environment/action_names", "Output names/order differ from the declared interface")
     require(all(r.meaning.value_type == "number" for r in config.bundle.outputs), "output_type_unsupported", "/bundle/outputs", "Current runtimes return scalar numeric actions")
@@ -148,7 +153,10 @@ def check_manifest(config, manifest, snapshot):
             size = 2
         elif encoder.type == "RemoveFeature":
             size = 0
-        if runtime == "onnx":
+        if runtime == "algorithms_bundle":
+            require(encoder.type == "NoNormalization" and requirement.meaning.value_type == "number",
+                    "worker_input_unsupported", path, "The vector worker consumes numeric policy coordinates")
+        elif runtime == "onnx":
             require(requirement.meaning.value_type in ("number", "boolean") or encoder.type in ("OnehotEncoding", "RemoveFeature"), "input_type_unsupported", path, "ONNX numeric encoding is required")
         else:
             require(encoder.type == "NoNormalization", "rule_encoder_unsupported", path, "Simple equality rules consume unencoded inputs")
@@ -206,7 +214,8 @@ def check_manifest(config, manifest, snapshot):
             require(all(type(v) in (int, float) and math.isfinite(v) for v in values.values()), "policy_outputs_invalid", "/bundle/policy", "Action values must be finite numbers")
             require(all(within_physical(k, v, v) for k, v in values.items()), "physical_output_mismatch", "/bundle/policy", "Policy output exceeds installation bounds under the legacy off-only configuration")
     else:
-        require(set(cfg) <= {"config_path", "require_observations_envelope", "execution_device"}, "runtime_config_unsupported", "/bundle/config", "Unknown ONNX configuration fields require an adapter")
+        allowed = {"building"} if runtime == "algorithms_bundle" else {"config_path", "require_observations_envelope", "execution_device", "parity_path", "action_policy"}
+        require(set(cfg) <= allowed, "runtime_config_unsupported", "/bundle/config", "Unknown ONNX configuration fields require an adapter")
         require("execution_device" not in cfg or cfg["execution_device"] in ("cpu", "gpu"), "execution_device_unsupported", "/bundle/config/execution_device", "Execution device must be cpu or gpu")
         require(cfg.get("execution_device") == artifact.config.get("execution_device"), "device_override_unsupported", "/bundle/config/execution_device", "Device selection must be declared directly on the artifact")
         bounds = manifest.get_action_bounds(artifact.agent_index)

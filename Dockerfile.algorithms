@@ -1,0 +1,11 @@
+# syntax=docker/dockerfile:1
+# The named BuildKit context contains the single wheel from the producer checkout.
+ARG INFERENCE_CPU_IMAGE=energaize-inference:cpu
+FROM ${INFERENCE_CPU_IMAGE}
+RUN --mount=type=bind,from=algorithms_wheel,source=/,target=/wheels \
+    set -eu; set -- /wheels/energaize_algorithms-*.whl; test "$#" = 1; test -f "$1"; \
+    python -m venv /opt/algorithms; \
+    /opt/algorithms/bin/pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.5.1 torchvision==0.20.1; \
+    /opt/algorithms/bin/pip install --no-cache-dir "$1[training,export]"; \
+    /opt/algorithms/bin/python -I -c "import algorithms.export.serving_worker"
+ENV ALGORITHMS_RUNTIME_PYTHON=/opt/algorithms/bin/python

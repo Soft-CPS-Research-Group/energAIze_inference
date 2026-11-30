@@ -1,5 +1,19 @@
 # energAIze Inference
 
+### Policies trained in Algorithms
+
+Run `algorithms-inference BUNDLE NEW_DIRECTORY --building BUILDING --site-id SITE` in the producer environment, or configure `bundle.inference_site` in the training job. Use the resulting `artifact_manifest.json` with the normal candidate preparation API, the manifest hash and the installation's input and actuator bindings. The delivery seals its files and checks the trained reference actions. Output conversions declare the physical units and separate positive and negative scale factors.
+
+Local ONNX graphs use the existing CPU or TensorRT backend. Executable Algorithms rules and verified compositions use a persistent CPU worker in the matching Algorithms environment. Set `ALGORITHMS_RUNTIME_PYTHON` to its absolute Python path. To build the optional CPU image, put the Algorithms wheel in its own directory and run:
+
+```sh
+docker build -f Dockerfile.cpu -t energaize-inference:cpu .
+docker build -f Dockerfile.algorithms --build-context algorithms_wheel=/path/to/wheel-directory -t energaize-inference:algorithms .
+```
+
+For the worker, bind `episode_step` to the physical decision sequence and deliver every interval, in order. Rebuild its state after a restart by replaying from the exported start. The default startup and response timeout is 60 seconds, configurable via `ALGORITHMS_RUNTIME_TIMEOUT_SECONDS`. Preparation and activation leave installation permissions, safety checks and equipment routing in control of the site.
+
+
 Serviço HTTP que executa um algoritmo para uma instalação. Recebe observações e previsões do Percepta, prepara as entradas esperadas pelo algoritmo e devolve uma decisão. No modo gerido, a resposta identifica a instalação e a versão em execução e explica as correções aplicadas aos valores propostos. Quem recebe a decisão é responsável por a guardar ou a encaminhar para o equipamento.
 
 ## Escolher o modo de execução
