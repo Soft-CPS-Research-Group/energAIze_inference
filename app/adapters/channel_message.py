@@ -105,11 +105,15 @@ class ChannelMessageAdapter:
         self.context = context
 
     def prepare(self, features):
+        return self.prepare_inputs(features, self.context.inputs)
+
+    @staticmethod
+    def prepare_inputs(features, inputs):
         if not isinstance(features, dict):
             raise InputError("message_invalid", "Expected a message object", "/features")
         time = timestamp_evidence(features)
         prepared, evidence = {}, []
-        for binding in self.context.inputs:
+        for binding in inputs:
             value, descriptor = read_path(features, binding.path)
             path = pointer(binding.path)
             if binding.path[-1] == "final_values" and binding.interval_seconds is not None:

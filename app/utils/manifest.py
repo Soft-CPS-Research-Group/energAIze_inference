@@ -143,4 +143,6 @@ def load_manifest(path: Path) -> Manifest:
 
     with path.open("r", encoding="utf-8") as handle:
         payload = json.load(handle)
+    if payload.get("manifest_version", 1) != 1:
+        raise ValueError("Use algorithms-inference to prepare a site delivery from an Algorithms v2 bundle")
     return Manifest.parse_obj(payload)

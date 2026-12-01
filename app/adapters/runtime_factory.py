@@ -43,6 +43,22 @@ class ArtifactRuntimeFactory:
         artifact_config = dict(artifact.config or {})
         feature_aliases = dict(alias_overrides)
 
+        conversions = {}
+        bounds = manifest.get_action_bounds(agent_index)
+        if (artifact.format == "algorithms_bundle" or "parity_path" in artifact_config
+                or "delivery_files" in manifest.metadata):
+            from app.adapters.site_delivery import SiteActionRuntime, check_files, validate_action_contract
+            check_files(manifest, artifacts_root, artifact)
+            conversions, bounds = validate_action_contract(manifest, agent_index)
+
+        if artifact.format == "algorithms_bundle":
+            from app.services.runtimes.algorithms_bundle import AlgorithmsBundleRuntime
+            if artifact_path.name != "artifact_manifest.json" or agent_index != 0:
+                raise ValueError("Expected a single selected site and a sealed source manifest")
+            runtime = AlgorithmsBundleRuntime(agent_index, artifact_path.parent, artifact_config["building"],
+                                           observation_names, action_names, feature_aliases)
+            return SiteActionRuntime(runtime, conversions) if conversions else runtime
+
         if artifact.format in (None, "onnx"):
             providers = requested_providers(artifact_config, self.providers)
             ensure_available(providers, self.tensorrt_enabled)
@@ -56,15 +72,19 @@ class ArtifactRuntimeFactory:
             if session.get_providers()[0] != providers[0] or any(
                     p not in session.get_providers() for p in providers):
                 raise ValueError("Runtime silently fell back from the requested providers")
-            bounds = manifest.get_action_bounds(artifact.agent_index)
-            return OnnxAgentRuntime(
+            runtime = OnnxAgentRuntime(
                 index=artifact.agent_index,
                 session=session,
                 preprocessor=preprocessor,
                 action_names=action_names,
                 feature_aliases=feature_aliases,
                 action_bounds=bounds,
+                action_policy=artifact_config.get("action_policy"),
             )
+            if "parity_path" in artifact_config:
+                from app.adapters.site_delivery import verify_parity
+                verify_parity(runtime, artifacts_root, artifact_config["parity_path"], observation_names, action_names)
+            return SiteActionRuntime(runtime, conversions) if conversions else runtime
 
         if artifact.format == "rule_based":
             import json
@@ -78,12 +98,14 @@ class ArtifactRuntimeFactory:
                 policy_data = json.load(handle)
             config.setdefault("default_actions", policy_data.get("default_actions", {}))
             config.setdefault("rules", policy_data.get("rules", []))
-            return RuleBasedRuntime(
+            runtime = RuleBasedRuntime(
                 index=artifact.agent_index,
                 config=config,
                 action_names=action_names,
                 preprocessor=preprocessor,
                 feature_aliases=feature_aliases,
             )
+
+            return SiteActionRuntime(runtime, conversions) if conversions else runtime
 
         raise NotImplementedError(f"Unsupported artifact format '{artifact.format}'")

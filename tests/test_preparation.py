@@ -133,6 +133,7 @@ def test_files_cannot_escape_or_bypass_available_hashes(setup, field, code):
 @pytest.mark.parametrize("change,code", [
     ("hash", "manifest_hash_mismatch"), ("version", "manifest_version_unsupported"),
     ("site", "manifest_site_mismatch"), ("agent", "agent_missing"),
+    ("equipment", "output_equipment_mismatch"),
     ("dimension", "dimension_mismatch"), ("encoder", "encoder_count_mismatch"),
     ("order", "input_order_mismatch"), ("strategy", "strategy_contract_unsupported"),
     ("policy", "policy_outputs_invalid"), ("provider", "runtime_mismatch"),
@@ -143,6 +144,7 @@ def test_manifest_and_runtime_contract_rejections(setup, change, code):
     settings, config, request, manifest, bundle, write = setup
     if change == "version": manifest["manifest_version"] = 2
     if change == "site": manifest["metadata"]["site_id"] = "different"
+    if change == "equipment": manifest["metadata"]["equipment_by_action"] = {"EVC01": "wrong-charger"}
     if change == "agent": config["bundle"]["agent_index"] = 9
     if change == "dimension": manifest["agent"]["artifacts"][0]["observation_dimension"] = 2
     if change == "encoder": manifest["environment"]["encoders"] = [[]]
@@ -370,3 +372,264 @@ def test_local_reference_rejects_noncanonical_or_escaping_paths(path):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         PrepareCandidate.parse_obj({"schema_version": "preparation.v2-draft", "configuration_revision": "revision", "bundle": {"directory": path}})
+
+
+@pytest.mark.parametrize("contract", [
+    "algorithms.typed_site.v1", "algorithms.entity_site.v1", "algorithms.recorded_decisions.v1",
+])
+def test_typed_replay_checks_source_and_site_before_loading(setup, monkeypatch, contract):
+    import sys
+
+    settings, config, _, manifest, _, write = setup
+    monkeypatch.setenv("ALGORITHMS_RUNTIME_PYTHON", sys.executable)
+    manifest["contract"] = contract
+    manifest["metadata"]["site_id"] = "elsewhere"
+    write()
+    req = {"bundle": {"directory": "one"}, "manifest_sha256": config["bundle"]["manifest_sha256"], "frames": [{}]}
+    with TestClient(create_app(config=settings)) as client:
+        endpoint = "/admin/v1/typed-policy/evaluations"
+        assert client.post(endpoint, json=req).status_code == 401
+        assert client.post(endpoint, json=req, headers=AUTH).json()["detail"]["code"] == "incompatible_typed_site"
+        req["manifest_sha256"] = "0" * 64
+        assert client.post(endpoint, json=req, headers=AUTH).json()["detail"]["code"] == "manifest_hash_mismatch"
+        assert not client.get("/health").json()["configured"]
+
+
+def test_house_observation_summary_and_stale_switch_do_not_activate(setup):
+    from uuid import uuid4
+    import shutil
+
+    settings, _, _, manifest, bundle, write = setup
+    manifest["agent"]["format"] = "rule_based"
+    manifest["metadata"]["delivery_files"] = {"policy.json": hashlib.sha256((bundle / "policy.json").read_bytes()).hexdigest()}
+    manifest["metadata"]["equipment_by_action"] = {"EVC01": "charger-1"}
+    manifest["metadata"].update(
+        action_conversions={"EVC01": {"source_unit": "fraction", "target_unit": "kW",
+                                      "positive_scale": 2, "negative_scale": 3}},
+        model_action_bounds={"low": [0], "high": [3.7]},
+    )
+    write()
+    route = "/admin/v1/observation-policy"
+    request = dict(upload=str(uuid4()), choice="a" * 64, digest=hashlib.sha256((bundle / "artifact_manifest.json").read_bytes()).hexdigest(), previous=None)
+    app = create_app(config=settings, service=make_service(), gpu_probe=lambda: False)
+    with TestClient(app) as client:
+        shutil.copytree(bundle, settings.configuration_store_dir / ("incoming-" + request["upload"]))
+        assert client.get(route).status_code == 401
+        response = client.put(route, headers=AUTH, json=request)
+        assert response.status_code == 200, response.text
+        assert client.put(route, headers=AUTH, json=request).status_code == 409
+        assert client.post(route + "/evaluations", headers=AUTH, json={
+            "choice": request["choice"], "frames": [{"site_id": "other", "features": {}}]}).status_code == 422
+        response = client.post(route + "/evaluations", headers=AUTH, json={"choice": request["choice"],
+            "frames": [{"site_id": "example-house", "features": {"non_shiftable_load": 1}}]})
+        assert response.json()["commands"][0][0] == {
+            "equipment_id": "charger-1", "action": "EVC01", "value": 4, "unit": "kW",
+        }
+        session_url = f"{route}/sessions/{uuid4()}/steps"
+        frame = {"choice": request["choice"], "frame": {
+            "site_id": "example-house", "sequence": 0, "features": {"non_shiftable_load": 1},
+        }}
+        assert client.post(session_url, json=frame).status_code == 401
+        first = client.post(session_url, headers=AUTH, json=frame)
+        assert first.status_code == 200 and first.json()["commands"] == response.json()["commands"][0]
+        assert client.post(session_url, headers=AUTH, json=frame).json() == first.json()
+        assert response.json()["dispatched"] is False
+        assert client.get(route, headers=AUTH).json()["last_frames"] == 1
+        assert client.get("/admin/v1/status", headers=AUTH).json()["lifecycle"]["activation_id"] is None
+        retire = session_url.removesuffix("/steps")
+        assert client.delete(retire).status_code == 401
+        assert client.delete(retire, headers=AUTH).json()["retired"]
+        assert not client.delete(retire, headers=AUTH).json()["retired"]
+
+
+def test_generic_policy_api_replays_sealed_vector_bundle_after_restart(setup, monkeypatch):
+    from uuid import uuid4
+
+    settings, _, _, manifest, bundle, write = setup
+    monkeypatch.delenv("ALGORITHMS_RUNTIME_PYTHON", raising=False)
+    manifest["agent"]["format"] = "rule_based"
+    manifest["metadata"].update(
+        delivery_files={"policy.json": hashlib.sha256((bundle / "policy.json").read_bytes()).hexdigest()},
+        equipment_by_action={"EVC01": "charger-1"},
+    )
+    aliases = bundle / "aliases.json"
+    aliases.write_text('{"house_meter_kw":"non_shiftable_load"}')
+    manifest["metadata"]["delivery_files"]["aliases.json"] = hashlib.sha256(aliases.read_bytes()).hexdigest()
+    manifest["metadata"]["alias_mapping_path"] = "aliases.json"
+    write()
+    revision = hashlib.sha256((bundle / "artifact_manifest.json").read_bytes()).hexdigest()
+    source = {"bundle": {"directory": "one"}, "manifest_sha256": revision}
+    frame = {"site_id": "example-house", "sequence": 0, "features": {"house_meter_kw": 1}}
+    route = "/admin/v1/policy"
+    session = f"{route}/sessions/{uuid4()}/steps"
+    with TestClient(create_app(config=settings)) as api:
+        result = api.post(route + "/evaluations", headers=AUTH, json={**source, "frames": [frame]})
+        assert result.status_code == 200, result.text
+        command = result.json()["commands"][0]
+        assert command == [{"equipment_id": "charger-1", "action": "EVC01", "value": 2, "unit": "model_unit"}]
+        assert result.json()["dispatched"] is False
+        first = api.post(session, headers=AUTH, json={**source, "frame": frame})
+        assert first.status_code == 200, first.text
+    with TestClient(create_app(config=settings)) as api:
+        assert api.post(session, headers=AUTH, json={**source, "frame": frame}).json() == first.json()
+        second = api.post(session, headers=AUTH, json={**source, "frame": {**frame, "sequence": 1}})
+        assert second.json()["commands"] == command
+        (bundle / "policy.json").write_text("{}")
+        invalid = api.post(route + "/evaluations", headers=AUTH, json={**source, "frames": [frame]})
+        assert invalid.status_code == 422 and invalid.json()["detail"]["code"] == "hash_mismatch"
+
+
+def test_recorded_sessions_continue_after_128_and_survive_source_removal(setup):
+    import gzip
+    import shutil
+    from uuid import uuid4
+
+    settings, _, _, _, bundle, _ = setup
+    recording = bundle / "site.jsonl.gz"
+    with gzip.open(recording, "wt") as rows:
+        for index in range(130):
+            rows.write(json.dumps([200 + index, {"charger": index / 4}]) + "\n")
+    manifest = {
+        "contract": "algorithms.recorded_decisions.v1", "manifest_version": 1,
+        "execution": {"device": "cpu"}, "metadata": {
+            "site_id": "example-house",
+            "delivery_files": {"site.jsonl.gz": hashlib.sha256(recording.read_bytes()).hexdigest()},
+        },
+    }
+    data = json.dumps(manifest).encode()
+    (bundle / "artifact_manifest.json").write_bytes(data)
+    descriptor = {"bundle": {"directory": "one"}, "manifest_sha256": hashlib.sha256(data).hexdigest()}
+    session = str(uuid4())
+    def post(api, step, route):
+        return api.post(f"/admin/v1/{route}/sessions/{session}/steps", headers=AUTH, json={
+            **descriptor, "frame": {"site_id": "example-house", "sequence": 200 + step},
+        })
+    with TestClient(create_app(config=settings)) as api:
+        for index in range(129):
+            response = post(api, index, "typed-policy" if index % 2 else "policy")
+            assert response.status_code == 200, response.text
+            receipt = response.json()
+            assert receipt["commands"] == {"charger": index / 4}
+            assert receipt["replayed_steps"] == 0 and receipt["dispatched"] is False
+    shutil.rmtree(bundle)
+    with TestClient(create_app(config=settings)) as api:
+        assert post(api, 128, "typed-policy").json() == receipt
+        final = post(api, 129, "policy").json()
+        assert final["commands"] == {"charger": 32.25}
+        assert final["replayed_steps"] == 129
+        assert final["backend"] == "offline_recording"
+        assert api.delete(f"/admin/v1/policy/sessions/{session}").status_code == 401
+        assert api.delete(f"/admin/v1/typed-policy/sessions/{session}", headers=AUTH).json()["retired"]
+        assert not api.delete(f"/admin/v1/policy/sessions/{session}", headers=AUTH).json()["retired"]
+
+
+def _submit_until_process_loss(root, session, phase, payload):
+    """Stop only this isolated service process, on either side of the SQLite commit."""
+    import os
+    import signal
+    from contextlib import contextmanager
+    from unittest.mock import patch
+
+    from app.preparation import observation_policy
+    from app.preparation.storage import LocalStore
+
+    connection = LocalStore.connection
+
+    @contextmanager
+    def before_commit(store):
+        with connection(store) as db:
+            yield db
+            if db.in_transaction and db.execute(
+                "SELECT 1 FROM observation_steps WHERE session=? AND sequence=1", (session,)
+            ).fetchone():
+                os.kill(os.getpid(), signal.SIGKILL)
+
+    def after_commit(*args):
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    hook = (
+        patch.object(LocalStore, "connection", before_commit)
+        if phase == "before_commit"
+        else patch.object(observation_policy, "write_summary", after_commit)
+    )
+    settings = Settings(
+        _env_file=None, manifest_path=None, allowed_bundle_root=root / "bundles",
+        configuration_store_dir=root / "state", installation_site_id="example-house",
+        admin_api_token=TOKEN,
+    )
+    with TestClient(create_app(config=settings)) as client, hook:
+        client.post(f"/admin/v1/observation-policy/sessions/{session}/steps", headers=AUTH, json=payload)
+
+
+@pytest.mark.parametrize("phase", ["before_commit", "after_commit"])
+def test_observation_retry_after_abrupt_process_loss(setup, tmp_path, phase):
+    import multiprocessing
+    import shutil
+    import signal
+    import sqlite3
+    from uuid import uuid4
+
+    settings, config, _, manifest, bundle, write = setup
+    (bundle / "policy.json").write_text(json.dumps({
+        "default_actions": {"EVC01": 1},
+        "rules": [{"if": {"non_shiftable_load": 2}, "actions": {"EVC01": 3}}],
+    }))
+    manifest["agent"]["format"] = "rule_based"
+    manifest["metadata"].update(
+        delivery_files={"policy.json": hashlib.sha256((bundle / "policy.json").read_bytes()).hexdigest()},
+        equipment_by_action={"EVC01": "charger-1"},
+    )
+    write()
+    route = "/admin/v1/observation-policy"
+    session, upload, choice = str(uuid4()), str(uuid4()), "b" * 64
+    url = f"{route}/sessions/{session}/steps"
+
+    def payload(sequence):
+        return {"choice": choice, "frame": {"site_id": "example-house", "sequence": sequence,
+                                             "features": {"non_shiftable_load": 1 + sequence}}}
+
+    with TestClient(create_app(config=settings)) as client:
+        shutil.copytree(bundle, settings.configuration_store_dir / ("incoming-" + upload))
+        selection = client.put(route, headers=AUTH, json={
+            "upload": upload, "choice": choice, "digest": config["bundle"]["manifest_sha256"], "previous": None,
+        })
+        assert selection.status_code == 200, selection.text
+        first = client.post(url, headers=AUTH, json=payload(0))
+        assert first.status_code == 200, first.text
+
+    process = multiprocessing.get_context("spawn").Process(
+        target=_submit_until_process_loss, args=(tmp_path, session, phase, payload(1))
+    )
+    process.start()
+    try:
+        process.join(timeout=20)
+        assert process.exitcode == -signal.SIGKILL
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join()
+        process.close()
+
+    with sqlite3.connect(settings.configuration_store_dir / "preparation.sqlite3") as db:
+        row = db.execute("SELECT receipt FROM observation_steps WHERE session=? AND sequence=1", (session,)).fetchone()
+        assert bool(row) == (phase == "after_commit")
+        with TestClient(create_app(config=settings)) as client:
+            response = client.post(url, headers=AUTH, json=payload(1))
+            assert response.status_code == 200, response.text
+            receipt = response.json()
+            if row:
+                assert receipt == json.loads(row[0])
+            assert first.json()["commands"][0]["value"] == 1
+            assert receipt["commands"] == [
+                {"equipment_id": "charger-1", "action": "EVC01", "value": 3, "unit": "model_unit"}
+            ]
+            assert receipt["dispatched"] is False
+            assert client.post(url, headers=AUTH, json=payload(1)).json() == receipt
+            assert client.get(route, headers=AUTH).json()["last_evaluation"] == receipt["evaluated_at"]
+            following = client.post(url, headers=AUTH, json=payload(2))
+            assert following.status_code == 200 and following.json()["sequence"] == 2
+            assert following.json()["commands"] == first.json()["commands"]
+        rows = db.execute(
+            "SELECT sequence FROM observation_steps WHERE session=? ORDER BY sequence", (session,)
+        ).fetchall()
+        assert rows == [(0,), (1,), (2,)]

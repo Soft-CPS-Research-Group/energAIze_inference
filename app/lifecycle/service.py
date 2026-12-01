@@ -57,6 +57,12 @@ class ActivationService:
         self.root.mkdir(exist_ok=True, mode=0o700)
         self.recover()
 
+    @staticmethod
+    def _attach_worker_journal(execution, directory):
+        runtime = getattr(execution.runtime, "runtime", execution.runtime)
+        if hasattr(runtime, "enable_journal"):
+            runtime.enable_journal(directory / "worker-cycles.sqlite3")
+
     def _configuration(self, candidate_id):
         candidate = self.preparation.candidate(candidate_id)
         if candidate["state"] != "ready":
@@ -102,6 +108,13 @@ class ActivationService:
                     resource_id=operation_id if row["status"] == "succeeded" else None,
                     error=json.loads(row["error"]) if row["error"] else None)
 
+    @staticmethod
+    def _close_runtime(generation):
+        runtime = generation.execution.runtime
+        close = getattr(getattr(runtime, "runtime", runtime), "close", None)
+        if close:
+            close()
+
     def _publish(self, generation):
         previous = self.active
         self.active = generation
@@ -109,6 +122,7 @@ class ActivationService:
             if previous.readers:
                 self.retired = previous
             else:
+                self._close_runtime(previous)
                 shutil.rmtree(previous.directory, ignore_errors=True)
 
     def activate(self, operation_id):
@@ -131,6 +145,7 @@ class ActivationService:
                 document = dict(activation_id=operation_id, context_id=request["expected_context_id"],
                     candidate_id=request["candidate_id"], previous_activation_id=request["expected_activation_id"],
                     activated_at=datetime.now(timezone.utc).isoformat(), execution=asdict(execution.context.identity))
+                self._attach_worker_journal(execution, directory)
                 generation = Generation(document, execution, directory)
                 sync_tree(directory, self.preparation.store.root)
                 with self.lock:
@@ -183,6 +198,7 @@ class ActivationService:
                             source_directory=f"generations/{activation_id}/files")
                     # Report the version of the currently installed execution code.
                     document["execution"] = asdict(execution.context.identity)
+                    self._attach_worker_journal(execution, directory)
                     self.active = Generation(document, execution, directory)
             except Exception:
                 self.recovery_error = dict(code="recovery_failed", path="/activation", detail="Committed activation could not be revalidated; restore its files/providers and restart")
@@ -195,8 +211,15 @@ class ActivationService:
                           self.active.document["activation_id"] == heads["activation_id"] and
                           self.active.document["context_id"] == heads["context_id"] and
                           verification in (None, "verified"))
+            worker_failed = False
+            if usable:
+                runtime = self.active.execution.runtime
+                runtime = getattr(runtime, "runtime", runtime)
+                worker_failed = hasattr(runtime, "available") and not runtime.available()
+                usable = not worker_failed
             return {**heads, "ready": usable, "state": "ready" if usable else
                     "recovery_failed" if self.recovery_error else
+                    "worker_recovering" if worker_failed else
                     verification if verification not in (None, "verified") else
                     "context_changed" if heads["activation_id"] else "unconfigured",
                     "error": self.recovery_error, "activation": self.active.document if usable else None,
@@ -244,6 +267,7 @@ class ActivationService:
                 if generation:
                     generation.readers -= 1
                     if generation is self.retired and not generation.readers:
+                        self._close_runtime(generation)
                         shutil.rmtree(generation.directory, ignore_errors=True)
                         self.retired = None
                 self.lock.notify_all()
@@ -253,4 +277,6 @@ class ActivationService:
         with self.lock:
             self.closed = True
             self.lock.wait_for(lambda: not (self.active and self.active.readers) and not self.retired)
+            if self.active:
+                self._close_runtime(self.active)
             self.active = None

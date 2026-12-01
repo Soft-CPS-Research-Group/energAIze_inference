@@ -30,7 +30,11 @@ class OnnxAgentRuntime:
         action_names: List[str],
         feature_aliases: Dict[str, str] | None = None,
         action_bounds: Dict[str, List[float]] | None = None,
+        action_policy: str | None = None,
     ):
+        if action_policy not in (None, "clip", "reject"):
+            raise ValueError("Unknown exported action policy")
+        self.action_policy = action_policy
         self.index = index
         self.session = session
         self.preprocessor = preprocessor
@@ -49,6 +53,8 @@ class OnnxAgentRuntime:
 
     def infer(self, payload: Dict[str, float]) -> Dict[str, float]:
         proposal = self.propose(payload)
+        if self.action_policy is not None:
+            return proposal
         return {name: self._postprocess_value(proposal[name], i) for i, name in enumerate(self.action_names)}
 
     def propose(self, payload: Dict[str, float]) -> Dict[str, float]:
@@ -72,7 +78,15 @@ class OnnxAgentRuntime:
         actions = outputs[0]
         if not np.issubdtype(actions.dtype, np.floating) or not np.isfinite(actions).all():
             raise ExecutionError("output_nonfinite", "ONNX output must contain finite floating-point values", "/runtime/outputs")
-        return dict(zip(self.action_names, actions[0].tolist()))
+        vector = actions[0]
+        if self.action_policy is not None:
+            if self._low is None or self._high is None:
+                raise ValueError("Exported action policy needs both bounds")
+            bounded = np.clip(vector, self._low, self._high)
+            if self.action_policy == "reject" and not np.array_equal(bounded, vector):
+                raise ExecutionError("output_out_of_bounds", "Policy output exceeds its training bounds", "/runtime/outputs")
+            vector = bounded
+        return dict(zip(self.action_names, vector.tolist()))
 
     def _postprocess_value(self, value: float, idx: int) -> float:
         if not math.isfinite(value):

@@ -91,9 +91,9 @@ A resposta inclui IDs de contexto, ativação e ciclo, proposta original, açõe
 
 ## Ligação direta do Percepta
 
-O Runtime configura o destino, a credencial de ciclo e o cabeçalho `X-Installation-Context`. A rota `/inference/sites/{site_id}/models/{model_id}/observe` aceita GET para verificar a instalação e POST para receber a mensagem nativa do ciclo. O início e o fim do período têm de incluir o fuso horário. A resposta contém `decision` com as ações, a ativação, o contexto e o identificador do ciclo. O Percepta usa esta ligação em observação.
+O Runtime configura o destino, a credencial de ciclo e o cabeçalho `X-Installation-Context`. A rota `/inference/sites/{site_id}/models/{model_id}/observe` aceita GET para verificar a instalação e POST para receber a mensagem nativa do ciclo. O início e o fim do período têm de incluir o fuso horário. Com o bundle operacional, a resposta contém `decision` com as ações, a ativação, o contexto e o identificador do ciclo. O Percepta usa esta ligação em observação.
 
-Uma nova versão ativada no mesmo contexto passa a responder na mesma rota. Se mudar o contexto da instalação, usar **Connect active model** em Deployment e aplicar a revisão do Percepta. Uma instância sem versão ativa responde 503. Um pedido com um contexto desatualizado responde 409.
+Uma nova versão ativada no mesmo contexto passa a responder na mesma rota. Se mudar o contexto da instalação, usar **Connect active model** em Deployment e aplicar a revisão do Percepta. O percurso operacional exige uma ativação pronta. Um pedido com um contexto desatualizado responde 409.
 
 ## Mensagem, algoritmos e limites físicos
 
@@ -143,7 +143,8 @@ Para construir no destino e usar o modo gerido, preencher as variáveis do
 Compose base e ainda `DEPLOYMENT_MODEL_ID` e `PERCEPTA_CYCLE_TOKEN`:
 
 ```sh
-docker build -f Dockerfile.jetson -t energaize-inference:jetson-jp5 .
+export ALGORITHMS_RUNTIME_IMAGE="calof/opeva_simulator@${ALGORITHMS_RUNTIME_DIGEST:?}"
+docker build --build-arg ALGORITHMS_RUNTIME_IMAGE -f Dockerfile.jetson -t energaize-inference:jetson-jp5 .
 docker compose -f compose.preparation.yml -f compose.jetson.yml up -d
 ```
 
@@ -174,3 +175,31 @@ Percepta sintéticas; não envia comandos a equipamentos nem configura o produto
 - **Consultar o estado:** `GET /health` verifica o processo; `GET /ready` indica se pode servir. Usar `GET /admin/v1/status` para estado local, `GET /admin/v1/installation` para o contexto e `GET /admin/v1/activations/{id}` para uma ativação. Após timeout, consultar a operação: o prazo impede publicação tardia, mas não interrompe à força código nativo.
 - **Interpretar erros:** 400 indica entrada consumida inválida; 401, autenticação; 409, conflito de revisão/estado; 422, contrato ou perfil incompatível; 429, capacidade concorrente esgotada; 503, indisponibilidade; 507, limite de armazenamento/histórico. Uma falha nativa pode devolver 500. Consultar também o resultado das operações assíncronas.
 - **Dimensionar:** por omissão, quatro preparações pendentes/em curso, 64 registos de candidatos, 512 MiB por cópia, 4 GiB para snapshots e quatro inferências concorrentes. As definições correspondentes são `MAX_PENDING_PREPARATIONS`, `MAX_STORED_CANDIDATES`, `MAX_CANDIDATE_BYTES`, `MAX_SNAPSHOT_STORAGE_BYTES` e `MAX_CONCURRENT_INFERENCES`. Estes valores não limitam toda a memória consumida por um modelo.
+
+### Avaliação da política escolhida no REC Manager
+
+A seleção de observação da casa fica no diretório persistente da instância.
+`GET /admin/v1/observation-policy` devolve a revisão, o backend e a última avaliação.
+`POST /admin/v1/observation-policy/evaluations` recebe `choice` e uma sequência
+de até 128 `frames`. Para TI-MARL V2, cada frame segue o manifesto tipado. Para
+um RBC, inclui `site_id` e `features` nas unidades e na ordem temporal do treino.
+Cada avaliação começa no estado inicial da política e devolve propostas por equipamento.
+A ativação operacional mantém o seu próprio ciclo de vida.
+
+Se houver uma política selecionada no REC Manager, o POST do Percepta devolve
+`observation` com a escolha, o hash do manifesto, o ciclo, a unidade de cada
+proposta e `dispatched: false`. Na ausência de seleção mantém a resposta
+`decision` da ativação operacional. A instalação e a seleção são verificadas em
+cada ciclo. O instante da proposta é o fim do período de medição concluído.
+Uma repetição do mesmo ciclo devolve o recibo guardado.
+
+O resumo indica `awaiting_telemetry` após carregar o bundle, `evaluated` após
+calcular uma proposta e `input_error` quando falta evidência para o ciclo.
+As entradas vêm dos canais vinculados da instalação ou de uma janela já
+traduzida em `derived_data.policy_frame`, com `manifest_sha256` e `frame`.
+Uma saída em `model_unit` representa a escala original do controlador. O valor
+em kW exige uma conversão declarada para esse equipamento.
+
+Para um comparador de entidades, a mensagem nativa do Percepta é lida segundo a ordem dos canais, entidades e relações do manifesto. A decisão usa o fim da janela de recolha. As leituras de cada ativo têm de corresponder a equipamento instalado, unidade conhecida e canal legível. A relação entre carregador e veículo requer estado e identificação medidos, incluindo as chegadas anunciadas quando previstas no contrato.
+
+O MPC requer curvas de 24 horas com emissão, receção, grelha temporal e candidato de previsão identificados. Um aparelho com programa pendente ou em curso requer a janela anunciada, a identificação do programa e o seu perfil de energia. A partir do segundo ciclo o GNN-DT requer a potência aplicada nos carregadores e a contabilização do intervalo anterior. A montagem automática cobre manifestos cuja lista de edifícios corresponde à casa. Para uma política comunitária que exija várias casas, o produtor do frame completo tem de fornecer a telemetria autorizada de cada membro.

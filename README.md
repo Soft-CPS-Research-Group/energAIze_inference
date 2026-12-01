@@ -1,5 +1,41 @@
 # energAIze Inference
 
+### Policies trained in Algorithms
+
+Run `algorithms-inference BUNDLE NEW_DIRECTORY --building BUILDING --site-id SITE` in the producer environment, or configure `bundle.inference_site` in the training job. Use the resulting `artifact_manifest.json` with the normal candidate preparation API, the manifest hash and the installation's input and actuator bindings. The delivery seals its files and checks the trained reference actions. Output conversions declare the physical units and separate positive and negative scale factors.
+
+The CPU, CUDA server and JetPack 5 release Dockerfiles install the Algorithms interpreter at `/opt/algorithms/bin/python`. The two release pipelines use the same organisation variable `ALGORITHMS_RUNTIME_DIGEST`. Set it to the multi-architecture digest emitted by the Algorithms CI job `runtime-distribution`. This pins the producer wheel and its installer for both Inference and AI Training. JetPack 5 uses the ARM64 CPU wheel for Algorithms workers and TensorRT for supported ONNX graphs. The CUDA server image includes PyTorch for CUDA 12.4.
+
+To build from that release locally:
+
+```sh
+export ALGORITHMS_RUNTIME_IMAGE="calof/opeva_simulator@${ALGORITHMS_RUNTIME_DIGEST:?}"
+docker build --build-arg ALGORITHMS_RUNTIME_IMAGE -f Dockerfile.cpu -t energaize-inference:cpu .
+```
+
+With a local Algorithms checkout, build its wheel, stage it with `docker/runtime/package.sh`, and pass the staging directory as `--build-context algorithms_release=/absolute/path/to/stage` in place of the image argument. The same context works with the Training API Dockerfile.
+
+For the worker, bind `episode_step` to the physical decision sequence and deliver every interval, in order. A managed activation journals each worker interval and its proposal. On restart or worker failure it verifies the saved decisions once in order before continuing. For an activation created before journalling was available, supply the missing historical intervals from the exported start once. The default startup and response timeout is 60 seconds, configurable via `ALGORITHMS_RUNTIME_TIMEOUT_SECONDS`. Preparation and activation leave installation permissions, safety checks and equipment routing in control of the site.
+
+
+### Avaliar um bundle de qualquer comparador
+
+Envie `bundle.directory`, `manifest_sha256` e `frames` a `POST /admin/v1/policy/evaluations` com autenticação administrativa. O manifesto seleciona o backend. Os modelos ONNX e as regras vetoriais recebem `features`; os comparadores por equipamento recebem `observations` e `entity_frame`. O GNN-DT precisa da medição da potência aplicada aos carregadores e do resultado do intervalo anterior. O MPC usa as previsões disponíveis nessa decisão. Para o oráculo histórico bastam `site_id` e o intervalo absoluto em `sequence`.
+
+Para repetir o ensaio passo a passo, use `POST /admin/v1/policy/sessions/{uuid}/steps` com `frame` no singular e uma sequência consecutiva. A sessão recupera o histórico após reinício e identifica repetições da mesma decisão. Cada pedido de sessão admite um frame de até 8 MiB. O limite de 128 frames aplica-se às avaliações em lote. Estas rotas devolvem propostas em modo de observação.
+
+Para acompanhar a política selecionada na instalação, envie `{choice, frame}` a `POST /admin/v1/observation-policy/sessions/{uuid}/steps`. Conserve o UUID em todo o episódio. O motor processa um novo intervalo por pedido. Uma repetição idêntica recupera o recibo guardado. O worker compatível de TI-MARL V2 guarda um ponto de recuperação a cada oito intervalos, na mesma transação da decisão. Após reiniciar, a Inference recupera o estado causal e verifica até oito decisões gravadas antes de avançar. Sessões antigas ou sem um ponto de recuperação válido podem ser reconstruídas pelo diário completo. Os restantes backends conservam o seu mecanismo de recuperação. A sequência pode ultrapassar 128 intervalos e cada frame admite até 8 MiB. O recibo inclui unidades e `dispatched: false`. Uma nova seleção requer uma nova sessão.
+
+**Observar a Inference no servidor.** Com uma instalação declarada e um bundle selecionado, a rota `POST /inference/sites/{site_id}/models/{model_id}/observe` recebe cada intervalo do Percepta e devolve `observation.commands` com `dispatched: false`. O pedido usa o token de ciclos e o cabeçalho `X-Installation-Context`. O manifesto determina a cadência. Para ensaiar uma casa simulada, o script seguinte cria uma instância temporária da Inference em loopback, seleciona o bundle e verifica as propostas contra o Algorithms. Este percurso funciona independentemente do serviço Fail-safe.
+
+```sh
+python scripts/smoke_selected_observation.py bundle/ instalacao.json ciclos.jsonl.gz --restart-after 672
+```
+
+Execute a partir do checkout, num ambiente com as dependências do backend selecionado. Cada linha contém `{"message": ..., "commands": [...]}` com a mensagem Percepta e as propostas de referência desse intervalo. O exemplo usa 673 linhas ou mais. Depois da linha 672, o script reinicia a API, verifica o recibo repetido e mede o primeiro intervalo novo. Os tempos são de pedidos HTTP locais com reprodução acelerada.
+
+
+
 Serviço HTTP que executa um algoritmo para uma instalação. Recebe observações e previsões do Percepta, prepara as entradas esperadas pelo algoritmo e devolve uma decisão. No modo gerido, a resposta identifica a instalação e a versão em execução e explica as correções aplicadas aos valores propostos. Quem recebe a decisão é responsável por a guardar ou a encaminhar para o equipamento.
 
 ## Escolher o modo de execução
@@ -113,3 +149,30 @@ containers deste ensaio foram removidos; VPN, drivers, worker e piloto preservad
 ```
 
 Os [exemplos](examples) e os [pedidos Postman](postman) acompanham o código. O histórico das iterações e das suas verificações está nas [evidências da entrega](https://linear.app/softcps/document/inferencia-evidencias-das-iteracoes-1-6-e-integracao-pendente-236cd094e956).
+
+### Replay TI-MARL V2 house telemetry
+
+With managed preparation configured, POST to `/admin/v1/typed-policy/evaluations` with the admin bearer token, `bundle.directory` relative to the approved bundle root, its `manifest_sha256`, and 1–128 consecutive `frames` in chronological order. Each request starts fresh and returns proposals only. Keep the full sequence for reproducibility. The actor uses the pinned `ALGORITHMS_RUNTIME_PYTHON`. GPU deliveries need a CUDA-enabled PyTorch installation on the destination. The reservation solver runs on CPU.
+
+Each frame carries `site_id`, `frame_id`, `sequence`, `topology_version` and `timestamp_seconds` on one physical clock. In `observations`, key each meter by its manifest binding and provide its `value` array, `unit`, reading time and optional quality. Supply typed `entities`, `health_evidence` and `execution_feedback` (empty arrays when appropriate). Entity owners use the trained building ID. Returned commands include the installation equipment ID, action, physical value, unit and decision timestamp. For a start command the value is boolean.
+
+The `forecasts` object carries `issued_at_seconds`, `received_at_seconds`, `valid_from_seconds`, `interval_seconds` and a `channels` object keyed by the manifest's three forecast bindings. Supply null for an unavailable forecast. Later arrivals cannot inform earlier decisions. This route operates independently of activation and physical dispatch.
+
+For single-step replay, send `bundle`, `manifest_sha256` and one `frame` to
+`POST /admin/v1/typed-policy/sessions/{uuid}/steps`. Keep the session UUID and
+the configuration store across restarts. Retrying the same interval returns its
+stored receipt. Gaps, changed readings for a committed interval and bundle
+changes require correction or a new session. Each new step advances the resident policy once. On restart the service loads its private bundle copy and verifies the committed prefix once. Each frame may contain up to 8 MiB.
+Readings with a manifest `observation_sources` entry carry the corresponding
+`source_entity_id`. These endpoints return proposals with `dispatched: false`.
+
+
+O mesmo endpoint de avaliação aceita `algorithms.entity_site.v1` para comparadores
+do Algorithms. A configuração da entrega indica os edifícios e os canais necessários.
+Cada pedido leva as observações por nome e o estado das entidades no instante da
+decisão, incluindo as previsões emitidas. O backend CPU devolve as propostas para o
+equipamento associado à casa. Para consultar o oráculo, `algorithms.recorded_decisions.v1`
+recebe o identificador da casa e o intervalo absoluto do ensaio. A API devolve as
+ações registadas com `dispatched: false`.
+
+À quota de sessões, uma nova seleção pode recuperar o espaço de uma seleção anterior ou de uma sessão Percepta de um contexto substituído. Para retirar uma sessão administrativa terminada, use `DELETE /admin/v1/observation-policy/sessions/{session}` para a política selecionada ou `DELETE /admin/v1/policy/sessions/{session}` para o replay explícito. A sessão Percepta da seleção e contexto atuais permanece reservada. O último replay de uma revisão liberta a cópia partilhada do bundle quando a sessão é retirada.

@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1
+# The named BuildKit context contains the single wheel from the producer checkout.
+ARG INFERENCE_CPU_IMAGE=energaize-inference:cpu
+FROM ${INFERENCE_CPU_IMAGE}
+ARG TORCH_WHEEL_INDEX
+RUN --mount=type=bind,from=algorithms_wheel,source=/,target=/wheels \
+    set -eu; set -- /wheels/energaize_algorithms-*.whl; test "$#" = 1; test -f "$1"; \
+    python -m venv /opt/algorithms; \
+    case "$(uname -m)" in x86_64) index=https://download.pytorch.org/whl/cpu ;; aarch64) index=https://pypi.org/simple ;; *) exit 1 ;; esac; \
+    torch_wheels=$(mktemp -d); trap 'rm -rf "$torch_wheels"' EXIT; \
+    /opt/algorithms/bin/pip download --no-cache-dir --no-deps --only-binary=:all: --dest "$torch_wheels" \
+        --index-url "${TORCH_WHEEL_INDEX:-$index}" torch==2.5.1 torchvision==0.20.1; \
+    /opt/algorithms/bin/pip install --no-cache-dir "$torch_wheels"/*.whl "$1[training,export,solver,offline]"; \
+    /opt/algorithms/bin/pip check; \
+    /opt/algorithms/bin/python -I -c "import algorithms.export.serving_worker, algorithms.export.entity_delivery, algorithms.export.recorded, algorithms.ti_marl.runtime.site_delivery, highspy"
+ENV ALGORITHMS_RUNTIME_PYTHON=/opt/algorithms/bin/python
