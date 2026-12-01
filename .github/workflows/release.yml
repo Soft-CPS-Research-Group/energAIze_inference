@@ -28,11 +28,14 @@ jobs:
       digest: ${{ steps.image.outputs.digest }}
       version: ${{ steps.version.outputs.version }}
       revision: ${{ steps.version.outputs.revision }}
+      algorithms_revision: ${{ steps.algorithms.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.inputs.version || github.ref }}
           fetch-depth: 0
+      - name: Reserve space for both architectures and their CPU workers
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
       - name: Verify release tag and main ancestry
         id: version
         env:
@@ -64,6 +67,16 @@ jobs:
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Identify the official Algorithms fixture revision
+        id: algorithms
+        env:
+          RUNTIME_DIGEST: ${{ vars.ALGORITHMS_RUNTIME_DIGEST }}
+        run: |
+          runtime="calof/opeva_simulator@$RUNTIME_DIGEST"
+          docker pull --platform linux/amd64 "$runtime"
+          revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$runtime")
+          [[ "$revision" =~ ^[0-9a-f]{40}$ ]]
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
       - name: Publish immutable candidate for both architectures
         uses: docker/build-push-action@v6
         id: image
@@ -82,7 +95,7 @@ jobs:
 
   verify:
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -90,35 +103,48 @@ jobs:
         include:
           - platform: linux/amd64
             machine: x86_64
+            runner: ubuntu-24.04
             execution: native AMD64
           - platform: linux/arm64
             machine: aarch64
-            execution: QEMU ARM64 on AMD64
+            runner: ubuntu-24.04-arm
+            execution: native ARM64
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.build.outputs.revision }}
-      - uses: docker/setup-qemu-action@v3
-        with:
-          platforms: arm64
       - uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Check out the synthetic policy fixture from the Algorithms release
+        uses: actions/checkout@v4
+        with:
+          repository: Soft-CPS-Research-Group/Algorithms
+          ref: ${{ needs.build.outputs.algorithms_revision }}
+          path: producer
+          sparse-checkout: contracts/bundle/v2/fixtures/valid_policy
       - name: Pull and exercise published image by manifest digest
+        shell: bash
         env:
           DIGEST: ${{ needs.build.outputs.digest }}
           PLATFORM: ${{ matrix.platform }}
           MACHINE: ${{ matrix.machine }}
           EXECUTION: ${{ matrix.execution }}
+          ALGORITHMS_REVISION: ${{ needs.build.outputs.algorithms_revision }}
         run: |
           docker pull --platform "$PLATFORM" "$IMAGE@$DIGEST"
-          docker run --rm --runtime=runc --platform "$PLATFORM" \
+          docker run --rm --network none --runtime=runc --platform "$PLATFORM" \
             -e EXPECTED_ARCH="$MACHINE" \
             -v "$PWD/scripts/smoke_release.py:/smoke_release.py:ro" \
             "$IMAGE@$DIGEST" python /smoke_release.py | tee smoke.json
+          docker run --rm --network none --runtime=runc --platform "$PLATFORM" \
+            -e EXPECTED_ALGORITHMS_COMMIT="$ALGORITHMS_REVISION" \
+            -v "$PWD/producer/contracts/bundle/v2/fixtures/valid_policy:/fixture:ro" \
+            -v "$PWD/scripts:/smokes:ro" \
+            "$IMAGE@$DIGEST" python /smokes/smoke_algorithms_worker.py /fixture | tee worker.json
           echo "### $PLATFORM — $EXECUTION" >> "$GITHUB_STEP_SUMMARY"
-          cat smoke.json >> "$GITHUB_STEP_SUMMARY"
+          cat smoke.json worker.json >> "$GITHUB_STEP_SUMMARY"
 
   promote:
     needs: [build, verify]

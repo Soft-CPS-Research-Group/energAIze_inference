@@ -73,12 +73,13 @@ O `Dockerfile.cpu` usa ONNX Runtime CPU e as restantes dependências partilhadas
 Para reproduzir a instalação CPU fora de Docker, usar `requirements-cpu.txt`.
 
 Uma tag Git `vX.Y.Z` cujo commit pertença a `main` inicia o workflow
-`CPU multi-architecture release`: testes, publicação de um candidato por digest,
-validação HTTP das duas arquiteturas e promoção da tag versionada. AMD64 é testado
-nativamente; ARM64 usa QEMU num runner AMD64. O ensaio gera um pequeno modelo ONNX,
-ativa-o, envia uma mensagem nativa Percepta com unidades e verifica a decisão,
-a correção de safety e a recuperação após reinício. O resultado fica no resumo
-do workflow; a tag final só é publicada se ambos os ensaios passarem.
+`CPU multi-architecture release`. A CI testa o candidato por digest em runners
+AMD64 e ARM64 nativos. Em cada arquitetura, ativa um modelo ONNX, envia uma
+mensagem de ensaio no formato do Percepta e verifica a decisão, a correção de
+safety e a recuperação após reinício. Também exporta a política de referência
+do commit oficial do Algorithms e compara as propostas do worker CPU através
+da API de avaliação da Inference. A CI publica a tag versionada após os dois
+testes passarem em ambas as arquiteturas.
 Este workflow não faz deployment nem acede às casas.
 
 ## GPU na Jetson Xavier
