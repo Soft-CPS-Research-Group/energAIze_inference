@@ -540,6 +540,9 @@ def test_native_percepta_observes_one_installation_over_its_own_credential(manag
         assert client.get("/admin/v1/status", headers=headers).status_code == 401
         assert client.post(url, headers={**headers, **AUTH}, json=message).status_code == 401
         assert client.post(url, headers=headers, json={**message, "period_end": message["period_start"]}).status_code == 422
+        for field, stamp in (("period_start", "0001-01-01T00:00:00+01:00"),
+                             ("period_end", "9999-12-31T23:59:59-01:00")):
+            assert client.post(url, headers=headers, json={**message, field: stamp}).status_code == 422
         observed = client.post(url, headers=headers, json=message)
         assert observed.status_code == 200, observed.text
         assert set(observed.json()) == {"decision"}
@@ -560,10 +563,24 @@ def test_native_percepta_observes_one_installation_over_its_own_credential(manag
         assert second["cycle_id"] == decision["cycle_id"]
         assert second["actions"] == reference(updated["resource_id"])
         assert second["actions"] != decision["actions"]
+        message["entities"]["meter"]["parameters"]["load"]["final_values"][0]["value"] = 10
+        observation = client.post(url, headers=headers, json=message)
+        assert observation.status_code == 200, observation.text
+        corrected = observation.json()["decision"]
+        original, = corrected["proposed_actions"]
+        final, = corrected["actions"]
+        change, = corrected["safety"]["changes"]
+        assert original["proposed_value"] == change["proposed_value"] == 7
+        assert final["value"] == change["corrected_value"] == 1
+        assert change["applied"] and "site-budget" in change["rule_ids"]
+        assert original["channel_id"] == final["channel_id"] == change["channel_id"]
+        assert corrected["activation"] == second["activation"]
+        assert corrected["cycle_id"] == second["cycle_id"]
 
 
-def test_runtime_verification_expires_suspends_and_recovers_same_context(managed, monkeypatch):
-    settings, config, request, *_ = managed
+@pytest.fixture
+def runtime_managed(managed):
+    config = managed[1]
     installation = config["installation"]
     installation.update(community_id="rec-a", runtime_state="verified", percepta_revision="applied-a")
     for channel in installation["channels"]:
@@ -571,6 +588,56 @@ def test_runtime_verification_expires_suspends_and_recovers_same_context(managed
             channel.update(actuator_reference="write-01", command_decimal_places=1)
     for rule in config["safety"]["action_rules"]:
         rule["decimal_places"] = 1
+    return managed
+
+
+@pytest.mark.parametrize("invalidate", ["expire", "replace_activation"])
+def test_queued_cycle_rechecks_runtime_before_running_model(runtime_managed, monkeypatch, invalidate):
+    settings, config, request, *_ = runtime_managed
+    now = [1_800_000_000]
+    with TestClient(create_app(config=settings)) as client:
+        lifecycle = client.app.state.preparation.lifecycle
+        store = lifecycle.store
+        monkeypatch.setattr(store, "now", lambda: now[0])
+        candidate = store_and_prepare(client, config, request)
+        declared = client.put("/admin/v1/installation", headers={**AUTH, "Idempotency-Key": "context"}, json={
+            "schema_version": "installation-update.v1-draft", "installation": config["installation"],
+            "expected_context_id": None, "expected_activation_id": None, "observed_at_ms": now[0] * 1000,
+        })
+        assert declared.status_code == 200, declared.text
+        context = declared.json()["context_id"]
+        activation = activate(client, candidate, context)["resource_id"]
+        generation = lifecycle.active
+        admitted = threading.Event()
+        installation_state = store.installation_state
+        def signal_verification(context_id):
+            state = installation_state(context_id)
+            admitted.set()
+            return state
+        monkeypatch.setattr(store, "installation_state", signal_verification)
+        calls = []
+        evaluate = generation.execution.evaluate
+        def counted(features):
+            calls.append(features)
+            return evaluate(features)
+        monkeypatch.setattr(generation.execution, "evaluate", counted)
+        with ThreadPoolExecutor() as pool:
+            with generation.execution_lock:
+                pending = pool.submit(cycle, client, activation, context)
+                assert admitted.wait(10)
+                if invalidate == "expire":
+                    now[0] += 120
+                else:
+                    replacement = activate(client, candidate, context, activation, "replace")
+                    assert replacement["status"] == "succeeded", replacement
+            response = pending.result(10)
+        assert response.status_code == (503 if invalidate == "expire" else 409), response.text
+        assert calls == []
+
+
+def test_runtime_verification_expires_suspends_and_recovers_same_context(runtime_managed, monkeypatch):
+    settings, config, request, *_ = runtime_managed
+    installation = config["installation"]
     with TestClient(create_app(config=settings)) as client:
         store = client.app.state.preparation.lifecycle.store
         now = [1_800_000_000]

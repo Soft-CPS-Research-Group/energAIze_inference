@@ -112,13 +112,16 @@ def observe_percepta_cycle(site_id: str, model_id: str, body: dict, request: Req
     context_id = state["context_id"]
     try:
         start, end = (period_timestamp(body[key]) for key in ("period_start", "period_end"))
-        if start.tzinfo is None or end.tzinfo is None or start >= end:
+        if start.tzinfo is None or end.tzinfo is None:
             raise ValueError
-    except (AttributeError, KeyError, TypeError, ValueError):
+        start, end = start.astimezone(timezone.utc), end.astimezone(timezone.utc)
+        if start >= end:
+            raise ValueError
+    except (AttributeError, KeyError, OverflowError, TypeError, ValueError):
         raise HTTPException(422, "A cycle requires an ordered period with timezone offsets") from None
     cycle = CycleRequest(features=body, expected_context_id=context_id,
                          expected_activation_id=state["activation_id"],
-                         cycle_id=f"{site_id}/{start.astimezone(timezone.utc).isoformat()}/{end.astimezone(timezone.utc).isoformat()}")
+                         cycle_id=f"{site_id}/{start.isoformat()}/{end.isoformat()}")
     decision = managed_decision(cycle, request, service)
     current = service.lifecycle.status()
     if not current["ready"] or (current["context_id"], current["activation_id"]) != (context_id, cycle.expected_activation_id):

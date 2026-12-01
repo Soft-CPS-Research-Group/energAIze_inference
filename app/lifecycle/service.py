@@ -202,14 +202,22 @@ class ActivationService:
                     "error": self.recovery_error, "activation": self.active.document if usable else None,
                     "retired_requests": self.retired.readers if self.retired else 0}
 
+    def _check_verified_cycle(self, expected):
+        with self.lock:
+            self.store.check(self.store.heads(), expected)
+            if self.store.installation_state(expected["expected_context_id"]) != "verified":
+                raise PreparationError("installation_unverified", "Runtime verification is no longer current", "/", 503)
+
     def infer(self, request):
         if not self.capacity.acquire(blocking=False):
             raise PreparationError("inference_capacity", "Inference admission limit reached", "/", 429)
         generation = None
         try:
+            expected = {"expected_context_id": request.expected_context_id,
+                        "expected_activation_id": request.expected_activation_id}
             with self.lock:
                 heads = self.store.heads()
-                self.store.check(heads, request.dict())
+                self.store.check(heads, expected)
                 verification = self.store.installation_state(heads["context_id"])
                 if verification not in (None, "verified"):
                     raise PreparationError("installation_unverified", "Runtime installation verification is unavailable or expired", "/", 503)
@@ -220,13 +228,12 @@ class ActivationService:
             # Native and rule engines have no universal concurrency guarantee.
             # Serialize per generation; admission bounds the waiting request count.
             with generation.execution_lock:
+                # The installation or model may have changed while this cycle was queued.
+                if verification == "verified":
+                    self._check_verified_cycle(expected)
                 result = generation.execution.evaluate(request.features)
             if verification == "verified":
-                with self.lock:
-                    heads = self.store.heads()
-                    self.store.check(heads, request.dict())
-                    if self.store.installation_state(heads["context_id"]) != "verified":
-                        raise PreparationError("installation_unverified", "Runtime verification expired during the cycle", "/", 503)
+                self._check_verified_cycle(expected)
             result.pop("evaluation_only")
             result.update(schema_version="decision.v2-draft", cycle_id=request.cycle_id,
                 activation={k: v for k, v in generation.document.items() if k != "execution"},

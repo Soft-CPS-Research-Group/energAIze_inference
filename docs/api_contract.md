@@ -1,6 +1,7 @@
-# Legacy HTTP API
+# HTTP API
 
-Reference for deployments without `CONFIGURATION_STORE_DIR`. For versioned configuration, safety, activation and recovery, use the [managed operation guide](operacao.md).
+The API surface below describes legacy deployments. For managed deployments, see
+[Runtime-verified installation context](#runtime-verified-installation-context) and the [managed operation guide](operacao.md).
 
 ## API Surface
 
@@ -401,6 +402,17 @@ snapshot. An unchanged verified snapshot can resume the same activation and
 context fence. A changed snapshot advances the fence and requires a compatible
 candidate. Percepta must send the current `X-Installation-Context`. Inference
 serves from its local lifecycle state without querying upstream backends.
+
+For Runtime-verified installations, `POST /inference/v2` and the Percepta observation endpoint
+recheck the installation and activation before executing a queued cycle and before returning
+its result. At these lifecycle checks, a superseded context or activation returns HTTP 409.
+Expired or suspended verification returns HTTP 503.
+
+`POST /inference/sites/{site_id}/models/{model_id}/observe` returns a `decision` for one model
+and cycle. `proposed_actions` contains the original algorithm output. `actions` contains the values
+after the local safety policy, and `safety.changes` records any suggested or applied corrections.
+Use `cycle_id` to correlate responses across models and retain the activation, bundle and
+installation references with each proposal. Percepta owns selection between proposals.
 
 Existing manually declared contexts remain supported. Migrating a store to
 Runtime verification requires an explicit declaration. Once the Runtime
