@@ -521,3 +521,115 @@ def test_recorded_sessions_continue_after_128_and_survive_source_removal(setup):
         assert api.delete(f"/admin/v1/policy/sessions/{session}").status_code == 401
         assert api.delete(f"/admin/v1/typed-policy/sessions/{session}", headers=AUTH).json()["retired"]
         assert not api.delete(f"/admin/v1/policy/sessions/{session}", headers=AUTH).json()["retired"]
+
+
+def _submit_until_process_loss(root, session, phase, payload):
+    """Stop only this isolated service process, on either side of the SQLite commit."""
+    import os
+    import signal
+    from contextlib import contextmanager
+    from unittest.mock import patch
+
+    from app.preparation import observation_policy
+    from app.preparation.storage import LocalStore
+
+    connection = LocalStore.connection
+
+    @contextmanager
+    def before_commit(store):
+        with connection(store) as db:
+            yield db
+            if db.in_transaction and db.execute(
+                "SELECT 1 FROM observation_steps WHERE session=? AND sequence=1", (session,)
+            ).fetchone():
+                os.kill(os.getpid(), signal.SIGKILL)
+
+    def after_commit(*args):
+        os.kill(os.getpid(), signal.SIGKILL)
+
+    hook = (
+        patch.object(LocalStore, "connection", before_commit)
+        if phase == "before_commit"
+        else patch.object(observation_policy, "write_summary", after_commit)
+    )
+    settings = Settings(
+        _env_file=None, manifest_path=None, allowed_bundle_root=root / "bundles",
+        configuration_store_dir=root / "state", installation_site_id="example-house",
+        admin_api_token=TOKEN,
+    )
+    with TestClient(create_app(config=settings)) as client, hook:
+        client.post(f"/admin/v1/observation-policy/sessions/{session}/steps", headers=AUTH, json=payload)
+
+
+@pytest.mark.parametrize("phase", ["before_commit", "after_commit"])
+def test_observation_retry_after_abrupt_process_loss(setup, tmp_path, phase):
+    import multiprocessing
+    import shutil
+    import signal
+    import sqlite3
+    from uuid import uuid4
+
+    settings, config, _, manifest, bundle, write = setup
+    (bundle / "policy.json").write_text(json.dumps({
+        "default_actions": {"EVC01": 1},
+        "rules": [{"if": {"non_shiftable_load": 2}, "actions": {"EVC01": 3}}],
+    }))
+    manifest["agent"]["format"] = "rule_based"
+    manifest["metadata"].update(
+        delivery_files={"policy.json": hashlib.sha256((bundle / "policy.json").read_bytes()).hexdigest()},
+        equipment_by_action={"EVC01": "charger-1"},
+    )
+    write()
+    route = "/admin/v1/observation-policy"
+    session, upload, choice = str(uuid4()), str(uuid4()), "b" * 64
+    url = f"{route}/sessions/{session}/steps"
+
+    def payload(sequence):
+        return {"choice": choice, "frame": {"site_id": "example-house", "sequence": sequence,
+                                             "features": {"non_shiftable_load": 1 + sequence}}}
+
+    with TestClient(create_app(config=settings)) as client:
+        shutil.copytree(bundle, settings.configuration_store_dir / ("incoming-" + upload))
+        selection = client.put(route, headers=AUTH, json={
+            "upload": upload, "choice": choice, "digest": config["bundle"]["manifest_sha256"], "previous": None,
+        })
+        assert selection.status_code == 200, selection.text
+        first = client.post(url, headers=AUTH, json=payload(0))
+        assert first.status_code == 200, first.text
+
+    process = multiprocessing.get_context("spawn").Process(
+        target=_submit_until_process_loss, args=(tmp_path, session, phase, payload(1))
+    )
+    process.start()
+    try:
+        process.join(timeout=20)
+        assert process.exitcode == -signal.SIGKILL
+    finally:
+        if process.is_alive():
+            process.kill()
+            process.join()
+        process.close()
+
+    with sqlite3.connect(settings.configuration_store_dir / "preparation.sqlite3") as db:
+        row = db.execute("SELECT receipt FROM observation_steps WHERE session=? AND sequence=1", (session,)).fetchone()
+        assert bool(row) == (phase == "after_commit")
+        with TestClient(create_app(config=settings)) as client:
+            response = client.post(url, headers=AUTH, json=payload(1))
+            assert response.status_code == 200, response.text
+            receipt = response.json()
+            if row:
+                assert receipt == json.loads(row[0])
+            assert first.json()["commands"][0]["value"] == 1
+            assert receipt["commands"] == [
+                {"equipment_id": "charger-1", "action": "EVC01", "value": 3, "unit": "model_unit"}
+            ]
+            assert receipt["dispatched"] is False
+            assert client.post(url, headers=AUTH, json=payload(1)).json() == receipt
+            assert client.get(route, headers=AUTH).json()["last_evaluation"] == receipt["evaluated_at"]
+            following = client.post(url, headers=AUTH, json=payload(2))
+            assert following.status_code == 200 and following.json()["sequence"] == 2
+            assert following.json()["commands"] == first.json()["commands"]
+        rows = db.execute(
+            "SELECT sequence FROM observation_steps WHERE session=? ORDER BY sequence", (session,)
+        ).fetchall()
+        assert rows == [(0,), (1,), (2,)]
