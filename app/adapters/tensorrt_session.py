@@ -16,6 +16,12 @@ import numpy as np
 from app.adapters.onnx_backend import TENSORRT_PROVIDER
 
 
+def _single_sample_shape(shape):
+    if len(shape) != 2 or shape[0] not in (1, -1) or shape[1] <= 0:
+        raise ValueError("TensorRT requires [1, width] or [batch, width] with a fixed positive width")
+    return (1, shape[1])
+
+
 class CudaRuntime:
     def __init__(self):
         self.library = ctypes.CDLL("libcudart.so.11.0")
@@ -63,13 +69,23 @@ class TensorRTSession:
                     str(parser.get_error(i)) for i in range(parser.num_errors)))
             if network.num_inputs != 1 or network.num_outputs != 1:
                 raise ValueError("TensorRT requires one input and one output")
-            for tensor in (network.get_input(0), network.get_output(0)):
-                shape = tuple(tensor.shape)
-                if tensor.dtype != trt.float32 or len(shape) != 2 or shape[0] != 1 or shape[1] <= 0:
-                    raise ValueError("TensorRT requires fixed float32 tensors [1, width]")
+            input_tensor = network.get_input(0)
+            shapes = {}
+            for tensor in (input_tensor, network.get_output(0)):
+                if tensor.dtype != trt.float32:
+                    raise ValueError("TensorRT requires float32 inputs and outputs")
+                shapes[tensor.name] = _single_sample_shape(tuple(tensor.shape))
             config = builder.create_builder_config()
             config.set_memory_pool_limit(trt.MemoryPoolType.WORKSPACE, 256 * 1024 ** 2)
             config.clear_flag(trt.BuilderFlag.TF32)
+            dynamic_batch = input_tensor.shape[0] == -1
+            if dynamic_batch:
+                # Algorithms exports can declare a symbolic batch. Each cycle carries one sample.
+                profile = builder.create_optimization_profile()
+                shape = shapes[input_tensor.name]
+                profile.set_shape(input_tensor.name, shape, shape, shape)
+                if config.add_optimization_profile(profile) < 0:
+                    raise RuntimeError("TensorRT could not register the single-sample profile")
             serialized = builder.build_serialized_network(network, config)
             if serialized is None:
                 raise RuntimeError("TensorRT engine construction failed")
@@ -80,12 +96,19 @@ class TensorRTSession:
             self._context = self._engine.create_execution_context()
             if self._context is None:
                 raise RuntimeError("TensorRT execution context creation failed")
+            if dynamic_batch:
+                input_index = self._engine.get_binding_index(input_tensor.name)
+                if not self._context.set_binding_shape(input_index, shapes[input_tensor.name]):
+                    raise ValueError("TensorRT could not select the single-sample input shape")
             self._inputs, self._outputs = [], []
             for i in range(self._engine.num_bindings):
                 if self._engine.get_binding_dtype(i) != trt.float32:
                     raise ValueError("TensorRT bindings must be float32")
-                tensor = SimpleNamespace(name=self._engine.get_binding_name(i),
-                    shape=list(self._engine.get_binding_shape(i)), type="tensor(float)")
+                name = self._engine.get_binding_name(i)
+                shape = tuple(self._context.get_binding_shape(i))
+                if shape != shapes[name]:
+                    raise ValueError(f"TensorRT binding {name} has shape {shape}, expected {shapes[name]}")
+                tensor = SimpleNamespace(name=name, shape=list(shape), type="tensor(float)")
                 if self._engine.binding_is_input(i):
                     self._inputs.append(tensor)
                     self._input_index = i

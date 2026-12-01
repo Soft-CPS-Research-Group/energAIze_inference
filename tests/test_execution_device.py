@@ -5,9 +5,21 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from app.adapters.tensorrt_session import _single_sample_shape
 from app.main import create_app
 from tests.test_preparation import setup, store_and_prepare, codes
 from tests.test_execution import bound_setup, onnx_identity, run
+
+
+@pytest.mark.parametrize("shape", [(1, 4), (-1, 4)])
+def test_tensorrt_executes_one_sample_for_fixed_and_symbolic_batches(shape):
+    assert _single_sample_shape(shape) == (1, 4)
+
+
+@pytest.mark.parametrize("shape", [(2, 4), (0, 4), (1, -1), (-1, -1), (1, 0), (4,), (1, 4, 1)])
+def test_tensorrt_rejects_shapes_without_a_fixed_single_sample_width(shape):
+    with pytest.raises(ValueError, match="fixed positive width"):
+        _single_sample_shape(shape)
 
 
 @pytest.mark.parametrize("device,expected", [

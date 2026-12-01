@@ -1,5 +1,7 @@
 # energAIze Inference
 
+Serviço HTTP que executa um algoritmo para uma instalação. Recebe observações e previsões do Percepta, prepara as entradas esperadas pelo algoritmo e devolve uma decisão. No modo gerido, a resposta identifica a instalação e a versão em execução e explica as correções aplicadas aos valores propostos. Quem recebe a decisão é responsável por a guardar ou a encaminhar para o equipamento.
+
 ### Policies trained in Algorithms
 
 Run `algorithms-inference BUNDLE NEW_DIRECTORY --building BUILDING --site-id SITE` in the producer environment, or configure `bundle.inference_site` in the training job. Use the resulting `artifact_manifest.json` with the normal candidate preparation API, the manifest hash and the installation's input and actuator bindings. The delivery seals its files and checks the trained reference actions. Output conversions declare the physical units and separate positive and negative scale factors.
@@ -33,10 +35,6 @@ python scripts/smoke_selected_observation.py bundle/ instalacao.json ciclos.json
 ```
 
 Execute a partir do checkout, num ambiente com as dependências do backend selecionado. Cada linha contém `{"message": ..., "commands": [...]}` com a mensagem Percepta e as propostas de referência desse intervalo. O exemplo usa 673 linhas ou mais. Depois da linha 672, o script reinicia a API, verifica o recibo repetido e mede o primeiro intervalo novo. Os tempos são de pedidos HTTP locais com reprodução acelerada.
-
-
-
-Serviço HTTP que executa um algoritmo para uma instalação. Recebe observações e previsões do Percepta, prepara as entradas esperadas pelo algoritmo e devolve uma decisão. No modo gerido, a resposta identifica a instalação e a versão em execução e explica as correções aplicadas aos valores propostos. Quem recebe a decisão é responsável por a guardar ou a encaminhar para o equipamento.
 
 ## Escolher o modo de execução
 

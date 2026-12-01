@@ -91,7 +91,7 @@ A resposta inclui IDs de contexto, ativação e ciclo, proposta original, açõe
 
 ## Ligação direta do Percepta
 
-O Runtime configura o destino, a credencial de ciclo e o cabeçalho `X-Installation-Context`. A rota `/inference/sites/{site_id}/models/{model_id}/observe` aceita GET para verificar a instalação e POST para receber a mensagem nativa do ciclo. O início e o fim do período têm de incluir o fuso horário. Com o bundle operacional, a resposta contém `decision` com as ações, a ativação, o contexto e o identificador do ciclo. O Percepta usa esta ligação em observação.
+O Runtime configura o destino, a credencial de ciclo e o cabeçalho `X-Installation-Context`. A rota `/inference/sites/{site_id}/models/{model_id}/observe` aceita GET para consultar o estado e POST para receber a mensagem nativa do ciclo. O início e o fim do período têm de incluir o fuso horário. Se houver uma política selecionada no REC Manager, a resposta contém `observation` com as propostas e `dispatched: false`. Na ausência de seleção, uma ativação pronta devolve `decision` com as ações, a ativação, o contexto e o identificador do ciclo.
 
 Uma nova versão ativada no mesmo contexto passa a responder na mesma rota. Se mudar o contexto da instalação, usar **Connect active model** em Deployment e aplicar a revisão do Percepta. O percurso operacional exige uma ativação pronta. Um pedido com um contexto desatualizado responde 409.
 
@@ -99,7 +99,7 @@ Uma nova versão ativada no mesmo contexto passa a responder na mesma rota. Se m
 
 O adaptador `channels-1` lê apenas os caminhos associados a entradas do algoritmo, abaixo de `features`. Chaves com pontos são literais; em arrays, o índice é um componente do caminho. Equipamentos adicionais ou o histórico de decisões presentes na mensagem não passam a entradas. As unidades das observações sem metadados vêm do contexto declarado. Nas previsões, são verificadas unidade, frequência e horizonte quando presentes. Há conversão de escala entre W/kW/MW ou Wh/kWh/MWh, mas não entre energia e potência. Campos obrigatórios ausentes e valores inválidos dão erro; não há imputação nem garantia de frescura.
 
-O modo gerido suporta ONNX com uma entrada e uma saída float32 de largura fixa, e políticas JSON simples de igualdade com ações escalares. As estratégias especializadas RH1/iCharging e as interfaces dinâmicas não devem ser ativadas por esta via. A versão do contrato de configuração é independente da versão do formato de exportação de Algorithms; a compatibilidade com os bundles v2 desse produtor requer validação própria.
+O modo gerido suporta ONNX com uma entrada e uma saída float32 de largura fixa, políticas JSON simples de igualdade com ações escalares e entregas vetoriais `algorithms_bundle` com o interpretador do Algorithms. Para uma política de treino, exportar primeiro a entrega da casa com `algorithms-inference` e preparar o respetivo manifesto com os canais e atuadores da instalação. A versão do contrato de configuração da Inference é independente da versão do formato de treino. As estratégias especializadas RH1/iCharging usam a interface clássica.
 
 | Modo de safety | Ações devolvidas |
 | --- | --- |
@@ -131,8 +131,11 @@ ao manifesto verificado por hash; não vem na mensagem Percepta nem num ficheiro
 que possa sobrepor o manifesto. Políticas `rule_based` continuam em CPU.
 
 `gpu` requer `TENSORRT_ENABLED=true`, Docker com `runtime: nvidia` e um modelo
-aceite pelo TensorRT 8.5: uma entrada e uma saída float32, formas fixas
-`[1, largura]`. O serviço constrói o motor no destino e executa um ciclo de
+aceite pelo TensorRT 8.5. A entrada e a saída são tensores float32 com duas
+dimensões e largura fixa. O lote pode ser 1 ou simbólico no ONNX exportado.
+Cada ciclo executa uma observação. Para lotes simbólicos, a preparação fixa o
+perfil de execução em 1 e confirma a forma da saída antes da ativação.
+O serviço constrói o motor no destino e executa um ciclo de
 verificação durante a preparação. Usa FP32, sem FP16/TF32 implícitos, plugins
 fornecidos pelo bundle ou motores TensorRT pré-compilados. O limite de workspace
 do construtor é 256 MiB; não limita toda a memória da aplicação. Não existe

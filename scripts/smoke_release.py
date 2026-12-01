@@ -173,7 +173,12 @@ def main():
             def prepare_device(next_device, index):
                 next_bundle = bundle.parent / ("bundle-" + str(index))
                 next_bundle.mkdir()
-                (next_bundle / "model.onnx").write_bytes((bundle / "model.onnx").read_bytes())
+                # The initial graph has batch 1. Replacement exports declare a symbolic batch.
+                symbolic_model = copy.deepcopy(model)
+                for value in [*symbolic_model.graph.input, *symbolic_model.graph.output]:
+                    value.type.tensor_type.shape.dim[0].dim_param = "batch"
+                onnx.checker.check_model(symbolic_model)
+                onnx.save(symbolic_model, next_bundle / "model.onnx")
                 manifest["agent"]["artifacts"][0]["config"] = {"execution_device": next_device}
                 (next_bundle / "artifact_manifest.json").write_text(json.dumps(manifest))
                 next_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in next_bundle.iterdir()}
