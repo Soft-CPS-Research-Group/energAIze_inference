@@ -242,14 +242,20 @@ def test_composition_impact_uses_explicit_baseline(setup):
         assert result["impact"]["changed_semantics"] == []
 
 
-@pytest.mark.parametrize("width,provider,code", [(1, "CPUExecutionProvider", None), (2, "CPUExecutionProvider", "onnx_shape_mismatch"), (1, "MissingProvider", "provider_unavailable")])
-def test_onnx_real_session_shapes_and_providers(setup, width, provider, code):
+@pytest.mark.parametrize("batch,width,provider,code", [
+    (1, 1, "CPUExecutionProvider", None),
+    ("N", 1, "CPUExecutionProvider", None),
+    (2, 1, "CPUExecutionProvider", "onnx_shape_mismatch"),
+    (1, 2, "CPUExecutionProvider", "onnx_shape_mismatch"),
+    (1, 1, "MissingProvider", "provider_unavailable"),
+])
+def test_onnx_real_session_shapes_and_providers(setup, batch, width, provider, code):
     import onnx
     from onnx import TensorProto, helper
     settings, config, request, manifest, bundle, write = setup
     graph = helper.make_graph([helper.make_node("Identity", ["x"], ["y"])], "test",
-                              [helper.make_tensor_value_info("x", TensorProto.FLOAT, [1, width])],
-                              [helper.make_tensor_value_info("y", TensorProto.FLOAT, [1, width])])
+                              [helper.make_tensor_value_info("x", TensorProto.FLOAT, [batch, width])],
+                              [helper.make_tensor_value_info("y", TensorProto.FLOAT, [batch, width])])
     onnx.save(helper.make_model(graph, opset_imports=[helper.make_operatorsetid("", 13)]), bundle / "agent.onnx")
     manifest["agent"]["artifacts"][0].update(format="onnx", path="agent.onnx")
     config["bundle"]["runtime"] = "onnx"

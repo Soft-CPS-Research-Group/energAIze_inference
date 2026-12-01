@@ -204,7 +204,12 @@ class PreparationService:
                 raise PreparationError("provider_fallback", "ONNX silently fell back from the requested providers", "/runtime/providers")
             inputs, outputs = session.get_inputs(), session.get_outputs()
             for tensors, dimension, path in ((inputs, width, "/runtime/inputs"), (outputs, len(names), "/runtime/outputs")):
-                if len(tensors) != 1 or tensors[0].type != "tensor(float)" or len(tensors[0].shape) != 2 or tensors[0].shape[1] != dimension or tensors[0].shape[0] not in (1, None, "batch", "batch_size"):
+                shape = tensors[0].shape if len(tensors) == 1 else None
+                if (
+                    not shape or len(shape) != 2 or tensors[0].type != "tensor(float)"
+                    or shape[1] != dimension
+                    or (shape[0] not in (1, None) and not isinstance(shape[0], str))
+                ):
                     raise PreparationError("onnx_shape_mismatch", "Expected one float32 tensor shaped [1 or batch, declared width]", path)
         # Construct the same record shape used by activation, but do not publish it.
         # Release native sessions after validation; activation must revalidate/reload.

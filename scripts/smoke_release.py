@@ -176,7 +176,7 @@ def main():
                 # The initial graph has batch 1. Replacement exports declare a symbolic batch.
                 symbolic_model = copy.deepcopy(model)
                 for value in [*symbolic_model.graph.input, *symbolic_model.graph.output]:
-                    value.type.tensor_type.shape.dim[0].dim_param = "batch"
+                    value.type.tensor_type.shape.dim[0].dim_param = "N"
                 onnx.checker.check_model(symbolic_model)
                 onnx.save(symbolic_model, next_bundle / "model.onnx")
                 manifest["agent"]["artifacts"][0]["config"] = {"execution_device": next_device}

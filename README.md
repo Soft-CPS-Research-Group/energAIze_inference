@@ -80,10 +80,10 @@ a correção de safety e a recuperação após reinício. O resultado fica no re
 do workflow; a tag final só é publicada se ambos os ensaios passarem.
 Este workflow não faz deployment nem acede às casas.
 
-## GPU na Jetson Xavier — ensaio de 22/11/2026
+## GPU na Jetson Xavier
 
 A release CPU `v0.2.0` não utiliza a GPU. Na Xavier da Régua (L4T 35.3.1,
-CUDA 11.4, TensorRT 8.5.2.2), três ONNX sintéticos foram comparados nativamente:
+CUDA 11.4, TensorRT 8.5.2.2), em 22/11/2026, três ONNX sintéticos foram comparados nativamente:
 CPU na imagem publicada, com dois threads; GPU no TensorRT instalado, sem
 fallback CPU. Cem ciclos após aquecimento, batch 1, transferências GPU incluídas;
 sem HTTP/rede, sem alterar clocks ou modo de energia.
@@ -116,6 +116,12 @@ foi um destino em memória, sem MongoDB ou comandos físicos. Um segundo ensaio,
 sem runtime NVIDIA, comprovou CPU funcional e recusa de um bundle GPU sem
 alterar a versão ativa. Os modelos continuam sintéticos; validar precisão,
 operadores e latência dos bundles reais antes de os colocar em serviço.
+
+Em 01/12/2026, o mesmo modelo ONNX de ensaio do exportador Algorithms
+(`41ea74d1a3f2`, lote simbólico) reproduziu as nove decisões de referência
+em ONNX Runtime CPU e em TensorRT na Xavier. Ambos recuperaram cinco
+intervalos após reinício. O ensaio correu com o código da Inference montado
+num contentor temporário sobre a imagem JetPack 5 existente.
 
 O workflow manual `Jetson JetPack 5 image` publica
 `calof/energaize_inference:jetson-jp5-<commit>` após construção ARM64 e ensaio
