@@ -4,21 +4,27 @@
 
 Run `algorithms-inference BUNDLE NEW_DIRECTORY --building BUILDING --site-id SITE` in the producer environment, or configure `bundle.inference_site` in the training job. Use the resulting `artifact_manifest.json` with the normal candidate preparation API, the manifest hash and the installation's input and actuator bindings. The delivery seals its files and checks the trained reference actions. Output conversions declare the physical units and separate positive and negative scale factors.
 
-Local ONNX graphs use the existing CPU or TensorRT backend. Executable Algorithms rules and verified compositions use a persistent CPU worker in the matching Algorithms environment. Set `ALGORITHMS_RUNTIME_PYTHON` to its absolute Python path. To build the optional CPU image, put the Algorithms wheel in its own directory and run:
+The CPU, CUDA server and JetPack 5 release Dockerfiles install the Algorithms interpreter at `/opt/algorithms/bin/python`. The two release pipelines use the same organisation variable `ALGORITHMS_RUNTIME_DIGEST`. Set it to the multi-architecture digest emitted by the Algorithms CI job `runtime-distribution`. This pins the producer wheel and its installer for both Inference and AI Training. JetPack 5 uses the ARM64 CPU wheel for Algorithms workers and TensorRT for supported ONNX graphs. The CUDA server image includes PyTorch for CUDA 12.4.
+
+To build from that release locally:
 
 ```sh
-docker build -f Dockerfile.cpu -t energaize-inference:cpu .
-docker build -f Dockerfile.algorithms --build-context algorithms_wheel=/path/to/wheel-directory -t energaize-inference:algorithms .
+export ALGORITHMS_RUNTIME_IMAGE="calof/opeva_simulator@${ALGORITHMS_RUNTIME_DIGEST:?}"
+docker build --build-arg ALGORITHMS_RUNTIME_IMAGE -f Dockerfile.cpu -t energaize-inference:cpu .
 ```
 
-For the worker, bind `episode_step` to the physical decision sequence and deliver every interval, in order. Rebuild its state after a restart by replaying from the exported start. The default startup and response timeout is 60 seconds, configurable via `ALGORITHMS_RUNTIME_TIMEOUT_SECONDS`. Preparation and activation leave installation permissions, safety checks and equipment routing in control of the site.
+With a local Algorithms checkout, build its wheel, stage it with `docker/runtime/package.sh`, and pass the staging directory as `--build-context algorithms_release=/absolute/path/to/stage` in place of the image argument. The same context works with the Training API Dockerfile.
+
+For the worker, bind `episode_step` to the physical decision sequence and deliver every interval, in order. A managed activation journals each worker interval and its proposal. On restart or worker failure it verifies the saved decisions once in order before continuing. For an activation created before journalling was available, supply the missing historical intervals from the exported start once. The default startup and response timeout is 60 seconds, configurable via `ALGORITHMS_RUNTIME_TIMEOUT_SECONDS`. Preparation and activation leave installation permissions, safety checks and equipment routing in control of the site.
 
 
 ### Avaliar um bundle de qualquer comparador
 
 Envie `bundle.directory`, `manifest_sha256` e `frames` a `POST /admin/v1/policy/evaluations` com autenticação administrativa. O manifesto seleciona o backend. Os modelos ONNX e as regras vetoriais recebem `features`; os comparadores por equipamento recebem `observations` e `entity_frame`. O GNN-DT precisa da medição da potência aplicada aos carregadores e do resultado do intervalo anterior. O MPC usa as previsões disponíveis nessa decisão. Para o oráculo histórico bastam `site_id` e o intervalo absoluto em `sequence`.
 
-Para repetir o ensaio passo a passo, use `POST /admin/v1/policy/sessions/{uuid}/steps` com `frame` no singular e uma sequência consecutiva. A sessão recupera o histórico após reinício e identifica repetições da mesma decisão. O limite é de 128 passos e 8 MiB de entradas por replay. Estas rotas devolvem propostas em modo de observação. O wheel da revisão do Algorithms está no artefacto de CI `algorithms-runtime-<SHA>` para o build indicado acima.
+Para repetir o ensaio passo a passo, use `POST /admin/v1/policy/sessions/{uuid}/steps` com `frame` no singular e uma sequência consecutiva. A sessão recupera o histórico após reinício e identifica repetições da mesma decisão. Cada pedido de sessão admite um frame de até 8 MiB. O limite de 128 frames aplica-se às avaliações em lote. Estas rotas devolvem propostas em modo de observação.
+
+Para acompanhar a política selecionada na instalação, envie `{choice, frame}` a `POST /admin/v1/observation-policy/sessions/{uuid}/steps`. Conserve o UUID em todo o episódio. O motor processa um novo intervalo por pedido. Uma repetição idêntica recupera o recibo guardado. Após reinício, a sessão repõe e verifica o seu histórico uma vez antes de avançar. A sequência pode ultrapassar 128 intervalos e cada frame admite até 8 MiB. O recibo inclui unidades e `dispatched: false`. Uma nova seleção requer uma nova sessão.
 
 
 Serviço HTTP que executa um algoritmo para uma instalação. Recebe observações e previsões do Percepta, prepara as entradas esperadas pelo algoritmo e devolve uma decisão. No modo gerido, a resposta identifica a instalação e a versão em execução e explica as correções aplicadas aos valores propostos. Quem recebe a decisão é responsável por a guardar ou a encaminhar para o equipamento.
@@ -147,8 +153,7 @@ For single-step replay, send `bundle`, `manifest_sha256` and one `frame` to
 `POST /admin/v1/typed-policy/sessions/{uuid}/steps`. Keep the session UUID and
 the configuration store across restarts. Retrying the same interval returns its
 stored receipt. Gaps, changed readings for a committed interval and bundle
-changes require correction or a new session. Each new step reconstructs the
-actor from the committed prefix (up to 128 intervals and 8 MiB per sequence).
+changes require correction or a new session. Each new step advances the resident policy once. On restart the service loads its private bundle copy and verifies the committed prefix once. Each frame may contain up to 8 MiB.
 Readings with a manifest `observation_sources` entry carry the corresponding
 `source_entity_id`. These endpoints return proposals with `dispatched: false`.
 

@@ -64,3 +64,35 @@ def test_device_cannot_be_hidden_in_external_config(bound_setup):
     with TestClient(create_app(config=settings)) as client:
         candidate = store_and_prepare(client, config, request)
         assert "device_override_unsupported" in codes(candidate)
+
+
+def test_jetpack_tensorrt_and_server_torch_cuda_are_independent(setup, monkeypatch):
+    from types import SimpleNamespace
+    from app.adapters import hardware
+    from tests.test_preparation import AUTH
+
+    monkeypatch.setenv("ALGORITHMS_RUNTIME_PYTHON", "/opt/algorithms/bin/python")
+    monkeypatch.setattr(hardware, "_tensorrt_available", lambda: True)
+    calls = []
+
+    def cuda_probe(args, **kwargs):
+        calls.append(args[0])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(hardware.subprocess, "run", cuda_probe)
+    monkeypatch.setenv("ALGORITHMS_TORCH_BACKEND", "cpu")
+    settings = setup[0]
+    settings.tensorrt_enabled = True
+    endpoint = "/admin/v1/status?policy_devices=true"
+    with TestClient(create_app(config=settings, gpu_probe=lambda: False)) as client:
+        assert client.get(endpoint).status_code == 401
+        assert client.get(endpoint, headers=AUTH).json()["policy_accelerators"] == {
+            "torch_cuda": False, "onnx_gpu": True,
+        }
+        assert calls == []
+        monkeypatch.setenv("ALGORITHMS_TORCH_BACKEND", "cu124")
+        settings.tensorrt_enabled = False
+        assert client.get(endpoint, headers=AUTH).json()["policy_accelerators"] == {
+            "torch_cuda": True, "onnx_gpu": False,
+        }
+        assert calls == ["/opt/algorithms/bin/python"]

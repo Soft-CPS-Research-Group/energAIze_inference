@@ -98,12 +98,14 @@ class ArtifactRuntimeFactory:
                 policy_data = json.load(handle)
             config.setdefault("default_actions", policy_data.get("default_actions", {}))
             config.setdefault("rules", policy_data.get("rules", []))
-            return RuleBasedRuntime(
+            runtime = RuleBasedRuntime(
                 index=artifact.agent_index,
                 config=config,
                 action_names=action_names,
                 preprocessor=preprocessor,
                 feature_aliases=feature_aliases,
             )
+
+            return SiteActionRuntime(runtime, conversions) if conversions else runtime
 
         raise NotImplementedError(f"Unsupported artifact format '{artifact.format}'")

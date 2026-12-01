@@ -607,3 +607,64 @@ def test_runtime_verification_expires_suspends_and_recovers_same_context(managed
         assert observe("current", now[0], context, activation).status_code == 200
         assert cycle(client, activation, context).status_code == 200
         assert store.heads()["activation_id"] == activation
+
+
+def test_percepta_executes_selected_policy_after_service_restart(managed):
+    import hashlib
+    import shutil
+    from uuid import uuid4
+    from pydantic import SecretStr
+
+    settings, config, request, manifest, bundle, _ = managed
+    settings.deployment_model_id = "energy"
+    settings.percepta_cycle_token = SecretStr("cycle-only-key-for-local-test-123456789")
+    site = settings.installation_site_id
+    url = f"/inference/sites/{site}/models/energy/observe"
+    route = "/admin/v1/observation-policy"
+    headers = {"Authorization": "Bearer " + settings.percepta_cycle_token.get_secret_value()}
+    body = {"period_start": "2026-11-22T03:45:00Z", "period_end": "2026-11-22T04:00:00Z",
+            "observations": {"non_shiftable_load": 5}}
+    with TestClient(create_app(config=settings)) as client:
+        _, context, activation = ready(client, config, request)
+        headers["X-Installation-Context"] = context
+        assert client.post(url, headers=headers, json=body).json()["decision"]["actions"][0]["value"] == 2
+        upload = str(uuid4())
+        target = settings.configuration_store_dir / ("incoming-" + upload)
+        shutil.copytree(bundle, target)
+        policy = target / "policy.json"
+        policy.write_text('{"default_actions":{"dispatch":6},"rules":[]}')
+        manifest["agent"]["format"] = "rule_based"
+        manifest["metadata"]["training_building"] = "TrainingHouse"
+        manifest["environment"]["observation_names"] = [["raw/TrainingHouse/load_kw"]]
+        manifest["metadata"].update(delivery_files={"policy.json": hashlib.sha256(policy.read_bytes()).hexdigest()},
+                                    equipment_by_action={"dispatch": "EVC01"})
+        path = target / "artifact_manifest.json"
+        path.write_text(json.dumps(manifest))
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        choice = "b" * 64
+        response = client.put(route, headers=AUTH, json=dict(upload=upload, choice=choice, digest=digest, previous=None))
+        assert response.json()["status"] == "awaiting_telemetry", response.text
+        assert client.get(url, headers=headers).json()["ready"] is False
+        offline = client.post(route + "/evaluations", headers=AUTH, json={
+            "choice": choice, "frames": [{"site_id": site, "features": {"raw/TrainingHouse/load_kw": 5}}]})
+        assert offline.status_code == 200 and client.get(url, headers=headers).json()["ready"] is False
+        rejected = client.post(url, headers=headers, json={**body, "observations": {}})
+        assert rejected.status_code == 422
+        assert client.get(route, headers=AUTH).json()["status"] == "input_error"
+        first = client.post(url, headers=headers, json=body)
+        assert first.status_code == 200, first.text
+        receipt = first.json()["observation"]
+        assert receipt["choice"] == choice and receipt["manifest_sha256"] == digest
+        assert receipt["commands"] == [{"equipment_id": "EVC01", "action": "dispatch", "value": 6, "unit": "model_unit"}]
+        assert receipt["dispatched"] is False and receipt["sequence"] == 0
+        assert client.get(url, headers=headers).json()["ready"] is True
+        assert cycle(client, activation, context).json()["actions"][0]["value"] == 2
+    with TestClient(create_app(config=settings)) as client:
+        readiness = client.get(url, headers=headers).json()
+        assert readiness["ready"] is False and readiness["status"] == "awaiting_recovery"
+        assert client.post(url, headers=headers, json=body).json() == first.json()
+        next_cycle = {**body, "period_start": body["period_end"], "period_end": "2026-11-22T04:15:00Z"}
+        result = client.post(url, headers=headers, json=next_cycle)
+        assert result.status_code == 200, result.text
+        assert result.json()["observation"]["sequence"] == 1
+        assert result.json()["observation"]["commands"] == receipt["commands"]

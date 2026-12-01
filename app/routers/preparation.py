@@ -111,12 +111,16 @@ def replay_policy_step(session: UUID, body: TypedStep, service=Depends(manager))
 
 @router.post("/typed-policy/sessions/{session}/steps")
 def replay_step(session: UUID, body: TypedStep, service=Depends(manager)):
-    return translate(lambda: step(service, str(session), body))
+    return translate(lambda: observation_policy.checked(lambda: step(service, str(session), body)))
 
 
 @router.get("/status")
-def get_status(service=Depends(manager)):
-    return {"site_id": service.settings.installation_site_id, **service.store.counts(), "activation_supported": True, "lifecycle": service.lifecycle.status()}
+def get_status(policy_devices: bool = False, service=Depends(manager)):
+    result = {"site_id": service.settings.installation_site_id, **service.store.counts(), "activation_supported": True, "lifecycle": service.lifecycle.status()}
+    if policy_devices:
+        from app.adapters.hardware import policy_accelerators
+        result["policy_accelerators"] = policy_accelerators(service.settings)
+    return result
 
 
 @router.put("/installation")
@@ -160,3 +164,10 @@ def select_observation(body: observation_policy.SelectObservation, service=Depen
 @router.post("/observation-policy/evaluations")
 def evaluate_observation(body: observation_policy.ObservationFrames, service=Depends(manager)):
     return translate(lambda: observation_policy.checked(lambda: observation_policy.evaluate(service, body)))
+
+
+@router.post("/observation-policy/sessions/{session}/steps")
+def observe_policy_step(session: UUID, body: observation_policy.ObservationStep, service=Depends(manager)):
+    from app.preparation.observation_stream import step
+
+    return translate(lambda: observation_policy.checked(lambda: step(service, session, body.choice, body.frame)))

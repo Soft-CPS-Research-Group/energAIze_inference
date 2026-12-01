@@ -48,55 +48,60 @@ def _evaluate(service, request, *, allow_vectors=False):
     with TemporaryDirectory(prefix="evaluation-typed-", dir=settings.configuration_store_dir) as temp:
         directory = Path(temp)
         root = directory / "bundle"
-        snap = BundleSnapshot(
-            settings.allowed_bundle_root,
-            request.bundle,
-            root,
-            settings.max_candidate_bytes,
-        )
-        name = request.bundle.manifest_file
-        manifest = read_json(snap.copy(name), "/bundle/manifest")
-        if snap.hashes[name] != request.manifest_sha256:
-            raise PreparationError(
-                "manifest_hash_mismatch",
-                "Typed manifest differs from selected revision",
-            )
-        metadata = manifest.get("metadata") or {}
-        contract = manifest.get("contract")
-        vector = allow_vectors and contract is None and manifest.get("agent", {}).get("format") in {
-            "onnx", "rule_based", "algorithms_bundle"
-        }
-        if (
-            (contract not in WORKERS and not vector)
-            or metadata.get("site_id") != settings.installation_site_id
-            or name != "artifact_manifest.json"
-            or manifest.get("manifest_version") != 1
-        ):
-            raise PreparationError("incompatible_typed_site", "Expected a site delivery for this installation")
-        files = metadata.get("delivery_files")
-        if not isinstance(files, dict) or not files:
-            raise PreparationError("inventory_invalid", "Missing site delivery inventory")
-        if vector:
+        manifest, alias = collect_bundle(settings, request, root, allow_vectors)
+        if manifest.get("contract") is None:
             from app.preparation.observation_policy import run
 
-            snap.collect(request.manifest_sha256)
-            if set(snap.hashes) != {name, *files}:
-                raise PreparationError("inventory_invalid", "Policy references a file outside its sealed inventory")
-            receipt = run(
-                service, root, manifest, request.manifest_sha256, request.frames, alias_path=snap.alias
-            )
-            return {"site_id": metadata["site_id"], "manifest_sha256": request.manifest_sha256, **receipt}
-        if contract == "algorithms.typed_site.v1" and set(files) != {
-            "actor.pth", f"interfaces/{metadata.get('training_building')}.yaml",
-        }:
-            raise PreparationError("inventory_invalid", "Invalid typed policy inventory")
-        if contract == "algorithms.recorded_decisions.v1" and set(files) != {"site.jsonl.gz"}:
-            raise PreparationError("inventory_invalid", "Invalid offline reference inventory")
-        for path, expected in files.items():
-            snap.copy(path)
-            if snap.hashes[path] != expected:
-                raise PreparationError("hash_mismatch", f"Policy file changed: {path}")
+            receipt = run(service, root, manifest, request.manifest_sha256, request.frames, alias_path=alias)
+            return {"site_id": settings.installation_site_id, "manifest_sha256": request.manifest_sha256, **receipt}
         return run_typed(root, directory, settings, manifest, request.manifest_sha256, data, len(request.frames))
+
+
+def collect_bundle(settings, request, root, allow_vectors):
+    snap = BundleSnapshot(
+        settings.allowed_bundle_root,
+        request.bundle,
+        root,
+        settings.max_candidate_bytes,
+    )
+    name = request.bundle.manifest_file
+    manifest = read_json(snap.copy(name), "/bundle/manifest")
+    if snap.hashes[name] != request.manifest_sha256:
+        raise PreparationError(
+            "manifest_hash_mismatch",
+            "Typed manifest differs from selected revision",
+        )
+    metadata = manifest.get("metadata") or {}
+    contract = manifest.get("contract")
+    vector = allow_vectors and contract is None and manifest.get("agent", {}).get("format") in {
+        "onnx", "rule_based", "algorithms_bundle"
+    }
+    if (
+        (contract not in WORKERS and not vector)
+        or metadata.get("site_id") != settings.installation_site_id
+        or name != "artifact_manifest.json"
+        or manifest.get("manifest_version") != 1
+    ):
+        raise PreparationError("incompatible_typed_site", "Expected a site delivery for this installation")
+    files = metadata.get("delivery_files")
+    if not isinstance(files, dict) or not files:
+        raise PreparationError("inventory_invalid", "Missing site delivery inventory")
+    if vector:
+        snap.collect(request.manifest_sha256)
+        if set(snap.hashes) != {name, *files}:
+            raise PreparationError("inventory_invalid", "Policy references a file outside its sealed inventory")
+        return manifest, snap.alias
+    if contract == "algorithms.typed_site.v1" and set(files) != {
+        "actor.pth", f"interfaces/{metadata.get('training_building')}.yaml",
+    }:
+        raise PreparationError("inventory_invalid", "Invalid typed policy inventory")
+    if contract == "algorithms.recorded_decisions.v1" and set(files) != {"site.jsonl.gz"}:
+        raise PreparationError("inventory_invalid", "Invalid offline reference inventory")
+    for path, expected in files.items():
+        snap.copy(path)
+        if snap.hashes[path] != expected:
+            raise PreparationError("hash_mismatch", f"Policy file changed: {path}")
+    return manifest, None
 
 
 def run_typed(root, directory, settings, manifest, manifest_sha256, data, frame_count):
@@ -186,85 +191,62 @@ class TypedStep(Contract):
     frame: dict[str, Any]
 
 
-def step(service, session, request, *, allow_vectors=False):
-    """Replay a durable prefix; commit only a fully checked new decision."""
-    seq = request.frame.get("sequence")
-    if type(seq) is not int or not 0 <= seq < 2**63 - 1:
-        raise PreparationError(
-            "invalid_sequence", "Expected a nonnegative integer sequence"
-        )
-    try:
-        frame = canonical(request.frame)
-    except ValueError as exc:
-        raise PreparationError(
-            "invalid_telemetry", "Telemetry must contain finite numbers"
-        ) from exc
+def _matches_recorded(commands, prior):
+    if commands == prior:
+        return True
+    # Receipts written before unit labels existed still describe the same values.
+    if not isinstance(prior, list) or not isinstance(commands, list) or len(prior) != len(commands):
+        return False
+    return all(isinstance(old, dict) and isinstance(new, dict)
+               and (old == new or ("unit" not in old and old == {k: v for k, v in new.items() if k != "unit"}))
+               for new, old in zip(commands, prior))
+
+
+def bundle_directory(service, revision):
+    import hashlib
+
+    return service.store.root / "session-bundles" / hashlib.sha256(revision.encode()).hexdigest()
+
+
+def bundle_engine(service, request, allow_vectors):
+    """Keep immutable source bytes for recovery after the approved input directory changes."""
+    from app.lifecycle.service import sync_tree
+    from app.preparation.observation_stream import load_engine
+
     revision = canonical([request.manifest_sha256, request.bundle.dict()])
-    with service.work(), service.store.connection() as db:
-        rows = db.execute(
-            "SELECT * FROM typed_replay_steps WHERE session=? ORDER BY sequence",
-            (session,),
-        ).fetchall()
-        if rows and rows[0]["revision"] != revision:
-            raise PreparationError(
-                "revision_conflict", "Session belongs to another bundle", status=409
+    directory = bundle_directory(service, revision)
+    directory.parent.mkdir(exist_ok=True, mode=0o700)
+    if not directory.exists():
+        service.reserve_snapshot()
+        with TemporaryDirectory(prefix="evaluation-session-", dir=service.store.root) as temp:
+            stage = Path(temp) / "bundle"
+            collect_bundle(service.settings, request, stage, allow_vectors)
+            stage.rename(directory)
+            sync_tree(directory, service.store.root)
+    return load_engine(service, directory, request.manifest_sha256,
+                       alias_path=request.bundle.alias_file, allow_vectors=allow_vectors)
+
+
+def step(service, session, request, *, allow_vectors=False):
+    from app.preparation.observation_stream import advance
+
+    revision = canonical([request.manifest_sha256, request.bundle.dict()])
+    with service.work(reserve_snapshot=False):
+        try:
+            return advance(
+                service, str(session), request.frame, request.manifest_sha256, revision,
+                table="typed_replay_steps", build=lambda: bundle_engine(service, request, allow_vectors),
+                typed_only=not allow_vectors,
             )
-        for row in rows:
-            if row["sequence"] == seq:
-                if row["frame"] != frame:
-                    raise PreparationError(
-                        "sequence_conflict",
-                        "Interval already has another frame",
-                        status=409,
-                    )
-                return json.loads(row["receipt"])
-        if rows and seq != rows[-1]["sequence"] + 1:
-            raise PreparationError(
-                "sequence_gap", "Expected the next interval", status=409
-            )
-        if len(rows) >= 128:
-            raise PreparationError(
-                "sequence_too_large", "Replay session reached 128 steps", status=413
-            )
-        if (
-            not rows
-            and db.execute(
-                "SELECT count(DISTINCT session) FROM typed_replay_steps"
-            ).fetchone()[0]
-            >= service.settings.max_stored_candidates
-        ):
-            raise PreparationError(
-                "session_limit", "Replay session retention limit reached", status=507
-            )
-        frames = [json.loads(row["frame"]) for row in rows] + [request.frame]
-        result = _evaluate(
-            service,
-            TypedReplay(
-                bundle=request.bundle,
-                manifest_sha256=request.manifest_sha256,
-                frames=frames,
-            ),
-            allow_vectors=allow_vectors,
-        )
-        commands = result.pop("commands")
-        if any(
-            commands[i] != json.loads(row["receipt"])["commands"]
-            for i, row in enumerate(rows)
-        ):
-            raise PreparationError(
-                "replay_diverged",
-                "Committed commands changed during recovery",
-                status=409,
-            )
-        receipt = {
-            **result,
-            "session": session,
-            "sequence": seq,
-            "replayed_steps": len(rows),
-            "commands": commands[-1],
-        }
-        db.execute(
-            "INSERT INTO typed_replay_steps VALUES (?,?,?,?,?)",
-            (session, seq, revision, frame, canonical(receipt)),
-        )
-        return receipt
+        except Exception:
+            # Release a copied revision if its first decision never committed.
+            directory = bundle_directory(service, revision)
+            if directory.is_dir():
+                with service.store.connection() as db:
+                    committed = db.execute(
+                        "SELECT 1 FROM typed_replay_steps WHERE revision=? LIMIT 1", (revision,)
+                    ).fetchone()
+                if not committed:
+                    import shutil
+                    shutil.rmtree(directory)
+            raise

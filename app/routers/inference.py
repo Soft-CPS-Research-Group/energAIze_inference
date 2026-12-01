@@ -6,6 +6,8 @@ from datetime import timezone
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
+from typing import Union
+from app.preparation import observation_policy, percepta_observation
 from app.adapters.channel_message import period_timestamp
 from app.models.requests import InferenceRequest
 from app.models.responses import InferenceResponse
@@ -79,6 +81,11 @@ class PerceptaObservation(BaseModel):
     decision: Decision
 
 
+class SelectedObservation(BaseModel):
+    # A nested receipt is archived and cannot be interpreted as scalar equipment setpoints.
+    observation: dict
+
+
 def percepta_target(site_id: str, model_id: str, request: Request,
                     context_id: str = Header(..., alias="X-Installation-Context", min_length=1),
                     credentials: HTTPAuthorizationCredentials = Depends(bearer)):
@@ -92,23 +99,32 @@ def percepta_target(site_id: str, model_id: str, request: Request,
         raise HTTPException(404, "Unknown installation or model")
     service = request.app.state.preparation
     state = service.lifecycle.status()
-    if not state["ready"]:
+    selection = observation_policy.selected(service)
+    if selection and state["context_id"]:
+        if service.lifecycle.store.installation_state(state["context_id"]) not in (None, "verified"):
+            raise HTTPException(503, "Installation verification is unavailable")
+    elif not state["ready"]:
         raise HTTPException(503, "No ready activation for this installation")
     if context_id != state["context_id"]:
         raise HTTPException(409, "Installation context changed")
-    return service, state
+    return service, state, selection
 
 
 @router.get("/sites/{site_id}/models/{model_id}/observe")
 def percepta_readiness(site_id: str, model_id: str, target=Depends(percepta_target)):
-    _, state = target
+    service, state, selection = target
+    if selection:
+        last_status = percepta_observation.native_status(service, selection, state["context_id"])
+        return {"site_id": site_id, "model_id": model_id, "context_id": state["context_id"],
+                "ready": last_status == "evaluated", "choice": selection["choice"],
+                "manifest_sha256": selection["digest"], "status": last_status or "awaiting_telemetry"}
     return {"site_id": site_id, "model_id": model_id, "context_id": state["context_id"], "ready": True}
 
 
-@router.post("/sites/{site_id}/models/{model_id}/observe", response_model=PerceptaObservation)
+@router.post("/sites/{site_id}/models/{model_id}/observe", response_model=Union[PerceptaObservation, SelectedObservation])
 def observe_percepta_cycle(site_id: str, model_id: str, body: dict, request: Request,
                            target=Depends(percepta_target)):
-    service, state = target
+    service, state, selection = target
     context_id = state["context_id"]
     try:
         start, end = (period_timestamp(body[key]) for key in ("period_start", "period_end"))
@@ -116,11 +132,22 @@ def observe_percepta_cycle(site_id: str, model_id: str, body: dict, request: Req
             raise ValueError
     except (AttributeError, KeyError, TypeError, ValueError):
         raise HTTPException(422, "A cycle requires an ordered period with timezone offsets") from None
+    cycle_id = f"{site_id}/{start.astimezone(timezone.utc).isoformat()}/{end.astimezone(timezone.utc).isoformat()}"
+    if selection:
+        receipt = translate(lambda: percepta_observation.observe(service, selection, context_id, body, start, end, cycle_id))
+        current = observation_policy.selected(service)
+        if (service.lifecycle.status()["context_id"] != context_id
+            or service.lifecycle.store.installation_state(context_id) not in (None, "verified")
+            or not current or current.get("selection_id", current["digest"]) != selection.get("selection_id", selection["digest"])):
+            raise HTTPException(409, "Observation selection or installation changed during the cycle")
+        return {"observation": receipt}
     cycle = CycleRequest(features=body, expected_context_id=context_id,
                          expected_activation_id=state["activation_id"],
-                         cycle_id=f"{site_id}/{start.astimezone(timezone.utc).isoformat()}/{end.astimezone(timezone.utc).isoformat()}")
+                         cycle_id=cycle_id)
     decision = managed_decision(cycle, request, service)
     current = service.lifecycle.status()
+    if observation_policy.selected(service):
+        raise HTTPException(409, "Observation selection changed during the cycle")
     if not current["ready"] or (current["context_id"], current["activation_id"]) != (context_id, cycle.expected_activation_id):
         raise HTTPException(409, "Installation or activation changed during the cycle")
     return {"decision": decision}

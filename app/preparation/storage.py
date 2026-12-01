@@ -30,6 +30,9 @@ class LocalStore:
         self.path = self.root / "preparation.sqlite3"
         with self.connection() as db:
             db.executescript("""
+                CREATE TABLE IF NOT EXISTS observation_steps (
+                    session TEXT NOT NULL, sequence INTEGER NOT NULL, revision TEXT NOT NULL,
+                    frame TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(session, sequence));
                 CREATE TABLE IF NOT EXISTS typed_replay_steps (
                     session TEXT NOT NULL, sequence INTEGER NOT NULL, revision TEXT NOT NULL,
                     frame TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(session, sequence));

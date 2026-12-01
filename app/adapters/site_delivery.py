@@ -40,6 +40,16 @@ def check_files(manifest, root, artifact):
         raise ValueError("Missing sealed reference actions")
 
 
+def converted_action(value, spec):
+    direction = "positive" if value >= 0 else "negative"
+    scale = spec[direction + "_scale"]
+    requested = value * scale
+    minimum = spec.get(direction + "_minimum") or 0
+    if minimum and abs(requested) + 2**-23 * scale < minimum:
+        return 0.0
+    return math.copysign(max(abs(requested), minimum), requested) if minimum and requested else requested
+
+
 class SiteActionRuntime:
     """Map trained action units to the units declared for the installation."""
 
@@ -62,7 +72,7 @@ class SiteActionRuntime:
         result = dict(actions)
         for name, conversion in self.conversions.items():
             value = result[name]
-            result[name] = value * conversion["positive_scale" if value >= 0 else "negative_scale"]
+            result[name] = converted_action(value, conversion)
         return result
 
 
@@ -72,15 +82,19 @@ def validate_action_contract(manifest, index):
     if not isinstance(specs, dict) or set(specs) - set(names):
         raise ValueError("Unknown action conversion")
     for item in specs.values():
-        if (set(item) != {"positive_scale", "negative_scale", "source_unit", "target_unit"}
+        if (not isinstance(item, dict)
+                or set(item) - {"positive_scale", "negative_scale", "source_unit", "target_unit", "positive_minimum", "negative_minimum"}
+                or not {"positive_scale", "negative_scale", "source_unit", "target_unit"} <= set(item)
                 or not all(type(item[k]) in (int, float) and math.isfinite(item[k]) and item[k] > 0
                            for k in ("positive_scale", "negative_scale"))
+                or any(not (type(item[key]) in (int, float) and 0 <= item[key] <= item[direction + "_scale"])
+                       for direction in ("positive", "negative") for key in [direction + "_minimum"] if key in item)
                 or not all(isinstance(item[k], str) and item[k].strip() for k in ("source_unit", "target_unit"))):
             raise ValueError("Invalid signed action conversion")
     physical = manifest.get_action_bounds(index)
     bounds = manifest.metadata.get("model_action_bounds", physical)
     for side in ("low", "high"):
-        converted = [v * specs[n]["positive_scale" if v >= 0 else "negative_scale"] if n in specs else v
+        converted = [converted_action(v, specs[n]) if n in specs else v
                      for n, v in zip(names, bounds[side], strict=True)]
         if converted != physical[side]:
             raise ValueError("Physical output bounds differ from the declared conversion")

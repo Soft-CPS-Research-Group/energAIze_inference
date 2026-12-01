@@ -31,6 +31,11 @@ class SelectObservation(Contract):
     previous: Digest | None = Field(...)
 
 
+class ObservationStep(Contract):
+    choice: Digest
+    frame: dict[str, Any]
+
+
 class ObservationFrames(Contract):
     choice: Digest
     frames: conlist(dict[str, Any], min_items=1, max_items=128)
@@ -59,6 +64,15 @@ def run(service, directory, manifest, digest, frames, *, alias_path=None):
                 canonical(frames).encode(),
                 len(frames),
             )
+    engine = vector_engine(service, directory, manifest, alias_path)
+    try:
+        return {"commands": [engine.predict(frame) for frame in frames],
+                "dispatched": False, "backend": engine.backend}
+    finally:
+        engine.close()
+
+
+def vector_engine(service, directory, manifest, alias_path=None):
     parsed = Manifest.parse_obj(manifest)
     if parsed.agent.format not in ("onnx", "algorithms_bundle", "rule_based"):
         raise PreparationError(
@@ -83,40 +97,43 @@ def run(service, directory, manifest, digest, frames, *, alias_path=None):
         getattr(service.settings, "tensorrt_enabled", False),
     ).build(parsed, directory, 0, aliases)
     try:
-        actions = parsed.get_action_names(0)
-        targets = parsed.metadata["equipment_by_action"]
-        if set(actions) != set(targets) or len(set(targets.values())) != len(actions):
-            raise ValueError("Each output must identify one installation device")
-        proposals = []
-        for frame in frames:
-            if frame["site_id"] != service.settings.installation_site_id:
-                raise ValueError("Frame belongs to a different house")
-            features = frame["features"]
-            if not isinstance(features, dict):
-                raise ValueError("Vector features must be keyed by observation name")
-            if (
-                "sequence" in frame and "episode_step" in features
-                and features["episode_step"] != frame["sequence"]
-            ):
-                raise ValueError("Feature episode_step differs from physical sequence")
-            values = engine.propose(features)
-            proposals.append(
-                [
-                    {
-                        "equipment_id": targets[name],
-                        "action": name,
-                        "value": values[name],
-                    }
-                    for name in actions
-                ]
-            )
-        return {
-            "commands": proposals,
-            "dispatched": False,
-            "backend": engine.providers[0],
-        }
-    finally:
+        return VectorPolicy(engine, parsed, service.settings.installation_site_id)
+    except BaseException:
         close = getattr(getattr(engine, "runtime", engine), "close", None)
+        if close:
+            close()
+        raise
+
+
+class VectorPolicy:
+    def __init__(self, engine, parsed, site):
+        self.engine, self.site = engine, site
+        self.actions = parsed.get_action_names(0)
+        self.targets = parsed.metadata["equipment_by_action"]
+        if set(self.actions) != set(self.targets) or len(set(self.targets.values())) != len(self.actions):
+            raise ValueError("Each output must identify one installation device")
+        self.backend = engine.providers[0]
+        self.units = {k: v["target_unit"] for k, v in parsed.metadata.get("action_conversions", {}).items()}
+
+    def predict(self, frame):
+        if frame["site_id"] != self.site:
+            raise ValueError("Frame belongs to a different house")
+        features = frame["features"]
+        if not isinstance(features, dict):
+            raise ValueError("Vector features must be keyed by observation name")
+        if "sequence" in frame and "episode_step" in features and features["episode_step"] != frame["sequence"]:
+            raise ValueError("Feature episode_step differs from physical sequence")
+        values = self.engine.propose(features)
+        return [{"equipment_id": self.targets[name], "action": name, "value": values[name],
+                 "unit": self.units.get(name, "model_unit")}
+                for name in self.actions]
+
+    def available(self):
+        runtime = getattr(self.engine, "runtime", self.engine)
+        return getattr(runtime, "available", lambda: True)()
+
+    def close(self):
+        close = getattr(getattr(self.engine, "runtime", self.engine), "close", None)
         if close:
             close()
 
@@ -158,6 +175,8 @@ def select_policy(service, request):
         check = run(service, stage, manifest, request.digest, [])
         summary = dict(
             choice=request.choice,
+            selection_id=str(request.upload),
+            status="awaiting_telemetry",
             digest=request.digest,
             name=manifest["algorithm"]["name"],
             site_id=meta["site_id"],
@@ -195,6 +214,9 @@ def evaluate(service, request):
                 **state,
                 "last_evaluation": datetime.now(timezone.utc).isoformat(),
                 "last_frames": len(request.frames),
+                "last_source": "recorded",
+                "status": "evaluated",
+                "last_error": None,
             },
         )
         return receipt

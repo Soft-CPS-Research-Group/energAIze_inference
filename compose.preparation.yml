@@ -4,6 +4,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        ALGORITHMS_RUNTIME_IMAGE: "${ALGORITHMS_RUNTIME_IMAGE:?Supply the pinned Algorithms runtime distribution}"
     image: "${INFERENCE_IMAGE:-energaize-inference:local}"
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
     ports:

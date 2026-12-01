@@ -40,18 +40,27 @@ def test_session_recovers_committed_prefix_after_restart(tmp_path, monkeypatch):
     from app.preparation.storage import LocalStore, PreparationError
 
     def service():
-        return SimpleNamespace(store=LocalStore(tmp_path), work=nullcontext,
-                               settings=SimpleNamespace(max_stored_candidates=2))
+        return SimpleNamespace(store=LocalStore(tmp_path), work=lambda **_: nullcontext(), observation_engines={},
+                               settings=SimpleNamespace(max_stored_candidates=2, max_concurrent_inferences=2, installation_site_id="house"))
 
-    def evaluate(_, request, *, allow_vectors=False):
-        return {"commands": [sum(f["energy"] for f in request.frames[:i+1])
-                             for i in range(len(request.frames))], "dispatched": False}
+    class Engine:
+        backend = "torch_cpu"
 
-    monkeypatch.setattr(replay, "_evaluate", evaluate)
+        def __init__(self):
+            self.total = 0
+
+        def predict(self, frame):
+            self.total += frame["energy"]
+            return self.total
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(replay, "bundle_engine", lambda *args: Engine())
     def submit(seq, energy, revision="c"):
         return replay.step(service(), "session", replay.TypedStep(
             bundle={"directory": "test"}, manifest_sha256=revision*64,
-            frame={"sequence": seq, "energy": energy}))
+            frame={"sequence": seq, "energy": energy, "site_id": "house"}))
 
     first = submit(0, 2)
     assert submit(0, 2) == first
@@ -61,3 +70,10 @@ def test_session_recovers_committed_prefix_after_restart(tmp_path, monkeypatch):
             submit(*args)
         assert caught.value.code == code
     assert submit(1, 3)["commands"] == 5
+
+
+def test_signed_charger_command_obeys_softcps_minimum_power():
+    from app.adapters.site_delivery import converted_action
+    spec = dict(positive_scale=7, negative_scale=3, positive_minimum=1.4, negative_minimum=0.6)
+    assert [converted_action(v, spec) for v in (0, 0.1, -0.1, 0.5, -0.5)] == [0, 0, 0, 3.5, -1.5]
+    assert converted_action(0.19999999, spec) == 1.4

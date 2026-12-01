@@ -28,6 +28,7 @@ class PreparationService:
     def __init__(self, settings):
         self.settings = settings
         self.work_gate = threading.Lock()
+        self.observation_engines = {}
         root = Path(settings.configuration_store_dir).resolve()
         root.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.lock = (root / "owner.lock").open("a+")
@@ -40,6 +41,16 @@ class PreparationService:
             for path in root.glob("evaluation-*"):
                 if path.is_dir() and not path.is_symlink():
                     shutil.rmtree(path)
+            snapshots = root / "session-bundles"
+            if snapshots.is_dir():
+                from app.preparation.typed_replay import bundle_directory
+
+                with self.store.connection() as db:
+                    committed = {bundle_directory(self, row[0]) for row in db.execute(
+                        "SELECT DISTINCT revision FROM typed_replay_steps")}
+                for path in snapshots.iterdir():
+                    if path.is_dir() and not path.is_symlink() and path not in committed:
+                        shutil.rmtree(path)
             from app.lifecycle.service import ActivationService
             self.lifecycle = ActivationService(self)
         except Exception:
@@ -48,32 +59,39 @@ class PreparationService:
 
     def close(self):
         with self.work_gate:
+            for _, engine in self.observation_engines.values():
+                engine.close()
+            self.observation_engines.clear()
             self.lifecycle.close()
             self.lock.close()
 
     @contextmanager
-    def work(self, wait=False):
+    def work(self, wait=False, *, reserve_snapshot=True):
         if not self.work_gate.acquire(blocking=wait):
             raise PreparationError("runtime_builder_busy", "Another bounded runtime construction is in progress", "/runtime", 429)
         try:
-            # Conservative reservation for one maximum-size snapshot. Builders
-            # are serialized, so another local operation cannot consume it.
-            used = 0
-            try:
-                for folder in ("candidates", "generations"):
-                    for directory, _, files in os.walk(self.store.root / folder):
-                        for name in files:
-                            try:
-                                used += os.stat(Path(directory) / name, follow_symlinks=False).st_size
-                            except FileNotFoundError:
-                                pass  # An in-flight retired generation just drained.
-            except OSError as exc:
-                raise PreparationError("snapshot_storage_unavailable", "Cannot inspect private snapshot storage", "/runtime", 503) from exc
-            if used + self.settings.max_candidate_bytes > self.settings.max_snapshot_storage_bytes:
-                raise PreparationError("snapshot_storage_full", "Insufficient configured snapshot budget for another candidate", "/runtime", 507)
+            if reserve_snapshot:
+                self.reserve_snapshot()
             yield
         finally:
             self.work_gate.release()
+
+    def reserve_snapshot(self):
+        # Conservative reservation for one maximum-size snapshot. Builders
+        # are serialized, so another local operation cannot consume it.
+        used = 0
+        try:
+            for folder in ("candidates", "generations", "session-bundles"):
+                for directory, _, files in os.walk(self.store.root / folder):
+                    for name in files:
+                        try:
+                            used += os.stat(Path(directory) / name, follow_symlinks=False).st_size
+                        except FileNotFoundError:
+                            pass  # An in-flight retired generation just drained.
+        except OSError as exc:
+            raise PreparationError("snapshot_storage_unavailable", "Cannot inspect private snapshot storage", "/runtime", 503) from exc
+        if used + self.settings.max_candidate_bytes > self.settings.max_snapshot_storage_bytes:
+            raise PreparationError("snapshot_storage_full", "Insufficient configured snapshot budget for another candidate", "/runtime", 507)
 
     def put(self, revision, config):
         if config.revision != revision:

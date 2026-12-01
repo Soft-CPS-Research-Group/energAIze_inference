@@ -3,6 +3,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
+      args:
+        ALGORITHMS_RUNTIME_IMAGE: "${ALGORITHMS_RUNTIME_IMAGE:?Supply the pinned Algorithms runtime distribution}"
     image: energaize-inference:latest
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
     ports:
