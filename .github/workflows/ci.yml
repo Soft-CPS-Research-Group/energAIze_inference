@@ -28,10 +28,13 @@ jobs:
         run: python -m compileall app tests
       - name: Run tests
         run: pytest
+      - name: Report pending Algorithms release
+        if: github.event_name == 'push' && vars.ALGORITHMS_RUNTIME_DIGEST == ''
+        run: echo 'Inference tests completed. Image publication is waiting for the official Algorithms runtime digest.' >> "$GITHUB_STEP_SUMMARY"
 
   docker:
     needs: test
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && inputs.publish_pilot)
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.ALGORITHMS_RUNTIME_DIGEST != '') || (github.event_name == 'workflow_dispatch' && inputs.publish_pilot)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

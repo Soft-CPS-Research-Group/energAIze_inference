@@ -4,7 +4,7 @@
 
 Run `algorithms-inference BUNDLE NEW_DIRECTORY --building BUILDING --site-id SITE` in the producer environment, or configure `bundle.inference_site` in the training job. Use the resulting `artifact_manifest.json` with the normal candidate preparation API, the manifest hash and the installation's input and actuator bindings. The delivery seals its files and checks the trained reference actions. Output conversions declare the physical units and separate positive and negative scale factors.
 
-The CPU, CUDA server and JetPack 5 release Dockerfiles install the Algorithms interpreter at `/opt/algorithms/bin/python`. The two release pipelines use the same organisation variable `ALGORITHMS_RUNTIME_DIGEST`. Set it to the multi-architecture digest emitted by the Algorithms CI job `runtime-distribution`. This pins the producer wheel and its installer for both Inference and AI Training. JetPack 5 uses the ARM64 CPU wheel for Algorithms workers and TensorRT for supported ONNX graphs. The CUDA server image includes PyTorch for CUDA 12.4.
+The CPU, CUDA server and JetPack 5 release Dockerfiles install the Algorithms interpreter at `/opt/algorithms/bin/python`. Set the Actions variable `ALGORITHMS_RUNTIME_DIGEST` to the multi-architecture digest from the official Algorithms `runtime-distribution` job. While that variable is unset, pushes to `main` run the inference tests and leave image publication pending. Once configured, the next successful push can publish the server image. JetPack 5 uses the ARM64 CPU wheel for Algorithms workers and TensorRT for supported ONNX graphs. The CUDA server image includes PyTorch for CUDA 12.4.
 
 To build from that release locally:
 
