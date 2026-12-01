@@ -61,7 +61,10 @@ class LifecycleStore:
         if not context_id:
             return None
         with self.store.connection() as db:
-            observed = self.verification(db)
+            return self.installation_state_in(db)
+
+    def installation_state_in(self, db):
+        observed = self.verification(db)
         if not observed:
             return None
         if observed[1] == "verified" and observed[0] + VERIFICATION_TTL_MS <= int(self.now() * 1000):

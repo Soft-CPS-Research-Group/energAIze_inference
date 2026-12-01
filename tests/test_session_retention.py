@@ -71,6 +71,48 @@ def submit(service, selection, session, seq=0, ctx=None):
     )
 
 
+@pytest.mark.parametrize("expire_at", ["entry", "worker_start", "prediction"])
+def test_native_observation_expires_without_advancing_session(service, monkeypatch, expire_at):
+    selected = select(service)
+    context(service, "first")
+    session = native_session(selected, "first")
+    now = [1000]
+    monkeypatch.setattr(service.lifecycle.store, "now", lambda: now[0])
+
+    def renew():
+        with service.store.connection() as db:
+            db.execute("INSERT OR REPLACE INTO installation_verification VALUES (1, ?, 'verified')",
+                       (now[0] * 1000,))
+
+    renew()
+    predictions = []
+    class SlowEngine(Engine):
+        def predict(self, frame):
+            predictions.append(frame["sequence"])
+            if expire_at == "prediction":
+                now[0] += 120
+            return super().predict(frame)
+
+    def load(*_):
+        if expire_at == "worker_start":
+            now[0] += 120
+        return SlowEngine()
+
+    monkeypatch.setattr(observation_stream, "open_engine", load)
+    if expire_at == "entry":
+        now[0] += 120
+    with pytest.raises(PreparationError) as failure:
+        submit(service, selected, session, ctx="first")
+    assert (failure.value.code, failure.value.status) == ("installation_unverified", 503)
+    assert predictions == ([0] if expire_at == "prediction" else [])
+    assert ("observation_steps", session) not in service.observation_engines
+    with service.store.connection() as db:
+        assert not db.execute("SELECT 1 FROM observation_steps WHERE session=?", (session,)).fetchone()
+    renew()
+    monkeypatch.setattr(observation_stream, "open_engine", lambda *_: Engine())
+    assert submit(service, selected, session, ctx="first")["sequence"] == 0
+
+
 def test_quota_two_preserves_admin_and_recovers_obsolete_contexts_and_selections(
     service,
 ):

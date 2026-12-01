@@ -403,16 +403,23 @@ context fence. A changed snapshot advances the fence and requires a compatible
 candidate. Percepta must send the current `X-Installation-Context`. Inference
 serves from its local lifecycle state without querying upstream backends.
 
-For Runtime-verified installations, `POST /inference/v2` and the Percepta observation endpoint
+For Runtime-verified installations, `POST /inference/v2` and the active-model path below
 recheck the installation and activation before executing a queued cycle and before returning
 its result. At these lifecycle checks, a superseded context or activation returns HTTP 409.
 Expired or suspended verification returns HTTP 503.
 
-`POST /inference/sites/{site_id}/models/{model_id}/observe` returns a `decision` for one model
-and cycle. `proposed_actions` contains the original algorithm output. `actions` contains the values
+`POST /inference/sites/{site_id}/models/{model_id}/observe` has two response shapes. With an
+active model and no selected observation policy, it returns a `decision` for one model and
+cycle. `proposed_actions` contains the original algorithm output. `actions` contains the values
 after the local safety policy, and `safety.changes` records any suggested or applied corrections.
 Use `cycle_id` to correlate responses across models and retain the activation, bundle and
 installation references with each proposal. Percepta owns selection between proposals.
+
+With an exported policy selected for observation, the same endpoint returns an
+`observation` receipt. It includes the cycle, context, bundle digest, backend, commands and
+`dispatched: false`. On this path the service checks the selected policy and the validity of
+the installation before predicting and recording the interval. A failed verification leaves
+the interval available for retry after the context is renewed.
 
 Existing manually declared contexts remain supported. Migrating a store to
 Runtime verification requires an explicit declaration. Once the Runtime

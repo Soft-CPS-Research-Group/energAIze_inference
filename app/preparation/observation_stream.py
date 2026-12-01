@@ -270,6 +270,11 @@ def check_backend(backend, typed_only):
         )
 
 
+def check_native_verification(service, db, context):
+    if context is not None and service.lifecycle.store.installation_state_in(db) not in (None, "verified"):
+        raise PreparationError("installation_unverified", "Runtime verification is no longer current", status=503)
+
+
 def advance(service, session, frame, digest, revision, *, table, build, typed_only=False, selection=None, percepta_context=None):
     """Advance the journal under service.work(); keep the two public session namespaces distinct."""
     if table not in ("observation_steps", "typed_replay_steps"):
@@ -304,6 +309,7 @@ def advance(service, session, frame, digest, revision, *, table, build, typed_on
                 from app.preparation.session_retention import check_origin
 
                 check_origin(db, session, selection, percepta_context, exists=bool(head))
+                check_native_verification(service, db, percepta_context)
             if head and sequence <= head["sequence"]:
                 prior = db.execute(
                     f"SELECT frame,receipt FROM {table} WHERE session=? AND sequence=?",
@@ -341,6 +347,8 @@ def advance(service, session, frame, digest, revision, *, table, build, typed_on
                     "INSERT OR REPLACE INTO policy_checkpoints VALUES (?,?,?,?,?,?)",
                     (table, session, revision, sequence, state, hashlib.sha256(state.encode()).hexdigest()),
                 )
+            # Loading, replay or checkpointing can outlast the installation verification.
+            check_native_verification(service, db, percepta_context)
             commands = engine.predict(frame)
             receipt = dict(
                 site_id=service.settings.installation_site_id,
@@ -357,6 +365,7 @@ def advance(service, session, frame, digest, revision, *, table, build, typed_on
                 f"INSERT INTO {table} VALUES (?,?,?,?,?)",
                 (session, sequence, revision, body, canonical(receipt)),
             )
+            check_native_verification(service, db, percepta_context)
     except BaseException as exc:
         # Prediction may have advanced the controller before validation or disk commit failed.
         if mutated:
