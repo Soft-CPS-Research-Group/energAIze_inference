@@ -26,6 +26,15 @@ Para repetir o ensaio passo a passo, use `POST /admin/v1/policy/sessions/{uuid}/
 
 Para acompanhar a política selecionada na instalação, envie `{choice, frame}` a `POST /admin/v1/observation-policy/sessions/{uuid}/steps`. Conserve o UUID em todo o episódio. O motor processa um novo intervalo por pedido. Uma repetição idêntica recupera o recibo guardado. Após reinício, a sessão repõe e verifica o seu histórico uma vez antes de avançar. A sequência pode ultrapassar 128 intervalos e cada frame admite até 8 MiB. O recibo inclui unidades e `dispatched: false`. Uma nova seleção requer uma nova sessão.
 
+**Observar a Inference no servidor.** Com uma instalação declarada e um bundle selecionado, a rota `POST /inference/sites/{site_id}/models/{model_id}/observe` recebe cada intervalo do Percepta e devolve `observation.commands` com `dispatched: false`. O pedido usa o token de ciclos e o cabeçalho `X-Installation-Context`. O manifesto determina a cadência. Para ensaiar uma casa simulada, o script seguinte cria uma instância temporária da Inference em loopback, seleciona o bundle e verifica as propostas contra o Algorithms. Este percurso funciona independentemente do serviço Fail-safe.
+
+```sh
+python scripts/smoke_selected_observation.py bundle/ instalacao.json ciclos.jsonl.gz --restart-after 672
+```
+
+Execute a partir do checkout, num ambiente com as dependências do backend selecionado. Cada linha contém `{"message": ..., "commands": [...]}` com a mensagem Percepta e as propostas de referência desse intervalo. O exemplo usa 673 linhas ou mais. Depois da linha 672, o script reinicia a API, verifica o recibo repetido e mede o primeiro intervalo novo. Os tempos são de pedidos HTTP locais com reprodução acelerada.
+
+
 
 Serviço HTTP que executa um algoritmo para uma instalação. Recebe observações e previsões do Percepta, prepara as entradas esperadas pelo algoritmo e devolve uma decisão. No modo gerido, a resposta identifica a instalação e a versão em execução e explica as correções aplicadas aos valores propostos. Quem recebe a decisão é responsável por a guardar ou a encaminhar para o equipamento.
 
