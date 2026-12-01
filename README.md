@@ -61,9 +61,10 @@ Para Docker, [compose.preparation.yml](compose.preparation.yml) descreve o modo 
 
 ## Imagens e releases
 
-`calof/energaize_inference:v0.2.0` é a release CPU para `linux/amd64` e
-`linux/arm64`, publicada como um único manifesto. Selecionar
-`CPUExecutionProvider` e runtime Docker `runc`; não requer CUDA ou JetPack.
+As releases CPU usam a tag `calof/energaize_inference:vX.Y.Z` e um único
+manifesto para `linux/amd64` e `linux/arm64`. No servidor, selecionar
+`CPUExecutionProvider` e o runtime Docker `runc`. A partir da série 0.3,
+a imagem inclui o interpretador do Algorithms identificado pelo digest da release.
 A imagem usa as mesmas rotas e contratos nas duas arquiteturas. A compatibilidade
 do host e os recursos de uma instalação continuam a exigir ensaio no destino.
 
