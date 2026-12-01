@@ -29,11 +29,14 @@ class EntityEngine:
             else "torch_cpu"
         )
         try:
-            self.worker = Worker(
-                "algorithms.export.entity_stream", [directory], cpu=device == "cpu"
-            )
+            args = [directory]
+            if contract == "algorithms.typed_site.v1":
+                args.append("--resume-v1")
+            self.worker = Worker("algorithms.export.entity_stream", args, cpu=device == "cpu")
             try:
-                if self.worker.read() != {"ready": True}:
+                hello = self.worker.read()
+                self.can_resume = hello == {"ready": True, "resume_version": 1}
+                if not self.can_resume and hello != {"ready": True}:
                     raise ValueError("Site worker failed to initialize")
             except BaseException:
                 self.close()
@@ -49,9 +52,19 @@ class EntityEngine:
     def close(self):
         self.worker.close()
 
+    def checkpoint_before(self, sequence):
+        result = self.worker.request({"checkpoint_before": sequence})
+        if not isinstance(result.get("state"), dict):
+            raise ValueError("Worker could not save the policy state")
+        return result["state"]
+
+    def restore_before(self, sequence, state):
+        if self.worker.request({"restore_before": sequence, "state": state}) != {"restored": True}:
+            raise ValueError("Worker could not restore the policy state")
+
     def predict(self, frame):
         try:
-            result = self.worker.request(frame)
+            result = self.worker.request({"predict": frame} if self.can_resume else frame)
         except (OSError, ValueError) as exc:
             raise PreparationError(
                 "worker_unavailable", "Selected policy worker stopped", status=503
@@ -132,6 +145,23 @@ def discard(service, session):
         item[1].close()
 
 
+def verify_history(engine, db, table, session, first):
+    from app.preparation.typed_replay import _matches_recorded
+
+    count = 0
+    for row in db.execute(
+        f"SELECT frame,receipt FROM {table} WHERE session=? AND sequence>=? ORDER BY sequence",
+        (session, first),
+    ):
+        commands = engine.predict(json.loads(row["frame"]))
+        if not _matches_recorded(commands, json.loads(row["receipt"])["commands"]):
+            raise PreparationError(
+                "replay_diverged", "Recovered commands differ from the committed decisions", status=409
+            )
+        count += 1
+    return count
+
+
 def get_engine(service, key, revision, db, build):
     # The service-wide work gate serializes commits, eviction and selection changes.
     table, session = key
@@ -146,20 +176,30 @@ def get_engine(service, key, revision, db, build):
         discard(service, next(iter(cache)))
     engine = build()
     try:
-        from app.preparation.typed_replay import _matches_recorded
-
-        replayed = 0
-        for row in db.execute(
-            f"SELECT frame,receipt FROM {table} WHERE session=? ORDER BY sequence", (session,)
-        ):
-            commands = engine.predict(json.loads(row["frame"]))
-            if not _matches_recorded(commands, json.loads(row["receipt"])["commands"]):
-                raise PreparationError(
-                    "replay_diverged",
-                    "Recovered commands differ from the committed decisions",
-                    status=409,
+        checkpoint = None
+        if getattr(engine, "can_resume", False):
+            checkpoint = db.execute(
+                "SELECT c.sequence,c.state,c.checksum FROM policy_checkpoints c "
+                f"JOIN {table} s ON s.session=c.session AND s.sequence=c.sequence AND s.revision=c.revision "
+                "WHERE c.journal=? AND c.session=? AND c.revision=?", (table, session, revision),
+            ).fetchone()
+        replayed = None
+        if checkpoint:
+            try:
+                if hashlib.sha256(checkpoint["state"].encode()).hexdigest() != checkpoint["checksum"]:
+                    raise ValueError("Invalid checkpoint checksum")
+                first = checkpoint["sequence"]
+                engine.restore_before(first, json.loads(checkpoint["state"]))
+                replayed = verify_history(engine, db, table, session, first)
+            except (PreparationError, KeyError, TypeError, ValueError, OSError):
+                # The journal is authoritative. Never continue from a partly restored worker.
+                engine.close()
+                engine = build()
+                db.execute(
+                    "DELETE FROM policy_checkpoints WHERE journal=? AND session=?", (table, session)
                 )
-            replayed += 1
+        if replayed is None:
+            replayed = verify_history(engine, db, table, session, 0)
         cache[key] = revision, engine
         return engine, replayed
     except BaseException:
@@ -294,6 +334,13 @@ def advance(service, session, frame, digest, revision, *, table, build, typed_on
             engine, replayed = get_engine(service, (table, session), revision, db, build)
             check_backend(engine.backend, typed_only)
             mutated = True
+            # Save the state *before* an anchored decision so recovery also verifies its commands.
+            if head and getattr(engine, "can_resume", False) and sequence % 8 == 0:
+                state = canonical(engine.checkpoint_before(sequence))
+                db.execute(
+                    "INSERT OR REPLACE INTO policy_checkpoints VALUES (?,?,?,?,?,?)",
+                    (table, session, revision, sequence, state, hashlib.sha256(state.encode()).hexdigest()),
+                )
             commands = engine.predict(frame)
             receipt = dict(
                 site_id=service.settings.installation_site_id,

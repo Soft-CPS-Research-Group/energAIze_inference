@@ -135,3 +135,73 @@ def test_vector_worker_recovers_committed_actions_and_reports_failure(tmp_path, 
         assert engine.worker.alive
         assert engine.worker.frames == [[0, 1.5]]
     assert engine.propose({"episode_step": 1, "load": 2}) == {"power": 3.5}
+
+
+@pytest.mark.parametrize("damage", ["checksum", "state"])
+def test_checkpoint_anchors_rollback_corruption_and_retirement(tmp_path, monkeypatch, damage):
+    import hashlib
+    from app.preparation.session_retention import retire
+
+    class Engine:
+        backend = "torch_cpu"
+        can_resume = True
+
+        def __init__(self):
+            self.total = 0
+
+        def close(self):
+            pass
+
+        def predict(self, frame):
+            self.total += frame["reading"]
+            if frame.get("invalid"):
+                raise ValueError("invalid input")
+            return [{"value": self.total}]
+
+        def checkpoint_before(self, sequence):
+            return {"total": self.total}
+
+        def restore_before(self, sequence, state):
+            self.total = state["total"]
+
+    service = SimpleNamespace(
+        store=LocalStore(tmp_path), work=lambda **_: nullcontext(), observation_engines={},
+        settings=SimpleNamespace(installation_site_id="house", max_concurrent_inferences=2, max_stored_candidates=4),
+    )
+    choice = "a" * 64
+    observation_policy.write_summary(tmp_path, {"site_id": "house", "digest": "b" * 64, "choice": choice})
+    monkeypatch.setattr(observation_stream, "open_engine", lambda service, digest: Engine())
+    session = str(uuid4())
+
+    def submit(seq, **extra):
+        return observation_stream.step(service, session, choice, {"site_id": "house", "sequence": seq, "reading": 2, **extra})
+
+    for i in range(16):
+        submit(i)
+    with pytest.raises(ValueError, match="invalid input"):
+        submit(16, invalid=True)
+    with service.store.connection() as db:
+        assert db.execute("SELECT sequence FROM policy_checkpoints").fetchone()[0] == 8
+    receipt = submit(16)
+    assert receipt["replayed_steps"] == 8 and receipt["commands"] == [{"value": 34}]
+    service.observation_engines.clear()
+    assert submit(16) == receipt
+    resumed = submit(17)
+    assert resumed["replayed_steps"] == 1 and resumed["commands"] == [{"value": 36}]
+    with service.store.connection() as db:
+        if damage == "checksum":
+            db.execute("UPDATE policy_checkpoints SET checksum='damaged'")
+        else:
+            state = '{"total":-1}'
+            db.execute("UPDATE policy_checkpoints SET state=?,checksum=?",
+                       (state, hashlib.sha256(state.encode()).hexdigest()))
+    service.observation_engines.clear()
+    rebuilt = submit(18)
+    assert rebuilt["replayed_steps"] == 18 and rebuilt["commands"] == [{"value": 38}]
+    for i in range(19, 25):
+        submit(i)
+    with service.store.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM policy_checkpoints").fetchone()[0] == 1
+    retire(service, session, selected=True)
+    with service.store.connection() as db:
+        assert db.execute("SELECT COUNT(*) FROM policy_checkpoints").fetchone()[0] == 0

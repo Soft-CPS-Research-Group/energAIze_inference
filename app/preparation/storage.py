@@ -38,6 +38,20 @@ class LocalStore:
                 CREATE TABLE IF NOT EXISTS typed_replay_steps (
                     session TEXT NOT NULL, sequence INTEGER NOT NULL, revision TEXT NOT NULL,
                     frame TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(session, sequence));
+                CREATE TABLE IF NOT EXISTS policy_checkpoints (
+                    journal TEXT NOT NULL, session TEXT NOT NULL, revision TEXT NOT NULL,
+                    sequence INTEGER NOT NULL, state TEXT NOT NULL, checksum TEXT NOT NULL,
+                    PRIMARY KEY(journal, session));
+                CREATE TRIGGER IF NOT EXISTS retire_selected_checkpoint AFTER DELETE ON observation_steps
+                BEGIN
+                    DELETE FROM policy_checkpoints WHERE journal='observation_steps'
+                    AND session=OLD.session AND sequence=OLD.sequence;
+                END;
+                CREATE TRIGGER IF NOT EXISTS retire_replay_checkpoint AFTER DELETE ON typed_replay_steps
+                BEGIN
+                    DELETE FROM policy_checkpoints WHERE journal='typed_replay_steps'
+                    AND session=OLD.session AND sequence=OLD.sequence;
+                END;
                 CREATE TABLE IF NOT EXISTS configurations (revision TEXT PRIMARY KEY, body TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS identity (name TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS operations (
