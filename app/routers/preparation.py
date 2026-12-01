@@ -171,3 +171,18 @@ def observe_policy_step(session: UUID, body: observation_policy.ObservationStep,
     from app.preparation.observation_stream import step
 
     return translate(lambda: observation_policy.checked(lambda: step(service, session, body.choice, body.frame)))
+
+
+@router.delete("/policy/sessions/{session}")
+@router.delete("/typed-policy/sessions/{session}")
+def retire_replay_session(session: UUID, service=Depends(manager)):
+    from app.preparation.session_retention import retire
+
+    return translate(lambda: retire(service, session, selected=False))
+
+
+@router.delete("/observation-policy/sessions/{session}")
+def retire_observation_session(session: UUID, service=Depends(manager)):
+    from app.preparation.session_retention import retire
+
+    return translate(lambda: retire(service, session, selected=True))

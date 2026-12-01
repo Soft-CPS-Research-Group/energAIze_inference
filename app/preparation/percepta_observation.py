@@ -3,15 +3,78 @@
 import json
 from dataclasses import replace
 from pathlib import PurePosixPath
-from uuid import NAMESPACE_URL, uuid5
 
-from app.adapters.channel_message import ChannelMessageAdapter
+from app.adapters.channel_message import ChannelMessageAdapter, read_path, timestamp_evidence
 from app.adapters.site_delivery import sealed_path
 from app.core.execution import InputBinding
 from app.core.errors import InferenceError
 from app.preparation import observation_policy
+from app.preparation.percepta_typed import _seconds
 from app.preparation.observation_stream import step
+from app.preparation.session_retention import native_session
 from app.preparation.storage import PreparationError
+
+
+def dated_input(body, binding, channel, clock):
+    """Select a sourced value which had arrived on this installation's decision clock."""
+    path = binding.path
+    raw, descriptor = read_path(body, path)
+    meaning = channel["meaning"]
+    forecast = channel["role"] == "forecast" or meaning["quantity"] == "energy_price"
+    if descriptor is None:
+        if forecast:
+            raise ValueError(f"Missing publication evidence for {binding.channel_id}")
+        if _seconds(timestamp_evidence(body)["timestamp"]) > clock:
+            raise ValueError(f"Future meter reading for {binding.channel_id}")
+        return binding
+    if descriptor.get("generated") is not False:
+        raise ValueError(f"Unverified or generated reading for {binding.channel_id}")
+    if forecast:
+        issued = _seconds(descriptor.get("issued_at_seconds", descriptor.get("issued_at")))
+        received = _seconds(descriptor.get("received_at_seconds", descriptor.get("received_at")))
+        if not issued <= received <= clock:
+            raise ValueError(f"Forecast unavailable at decision time for {binding.channel_id}")
+    if path[-1] in ("final_values", "values"):
+        if not isinstance(raw, list):
+            raise ValueError("Expected dated Percepta intervals")
+        matches = []
+        for i, record in enumerate(raw):
+            start, end = _seconds(record["period_start"]), _seconds(record["period_end"])
+            if binding.interval_seconds is not None and end - start != binding.interval_seconds:
+                continue
+            covers_cycle = start <= clock < end if forecast else end == clock
+            if covers_cycle:
+                matches.append(i)
+        if len(matches) != 1:
+            raise ValueError(f"Expected one sourced interval for {binding.channel_id}")
+        path = (*path, str(matches[0]), "value")
+    parent = read_path(body, path[:-1])[0]
+    record = parent if isinstance(parent, dict) and path[-1] == "value" else {}
+    if forecast or meaning.get("value_semantics") == "interval":
+        start = _seconds(record.get("period_start"))
+        end = _seconds(record.get("period_end"))
+        if end <= start or (
+            binding.interval_seconds is not None and end - start != binding.interval_seconds
+        ):
+            raise ValueError(f"Invalid source interval for {binding.channel_id}")
+        if (forecast and end <= clock) or (not forecast and end != clock):
+            raise ValueError(f"Source interval outside decision window for {binding.channel_id}")
+    if not forecast:
+        stamp = record.get(
+            "observed_at_seconds", record.get("observed_at", record.get("period_end"))
+        )
+        if _seconds(stamp) > clock:
+            raise ValueError(f"Future meter reading for {binding.channel_id}")
+    for source in (descriptor, record):
+        if (
+            source.get("fault_mode")
+            or source.get("estimated") is True
+            or str(source.get("quality", "NOMINAL")).upper()
+            not in ("NOMINAL", "VALID", "MEASURED", "GOOD")
+            or str(source.get("availability", "AVAILABLE")).upper() != "AVAILABLE"
+        ):
+            raise ValueError(f"Unusable measurement quality for {binding.channel_id}")
+    return replace(binding, path=path)
 
 
 def vector_inputs(service, context_id, names, body, building=None):
@@ -58,7 +121,9 @@ def vector_inputs(service, context_id, names, body, building=None):
                 meaning.get("interval_seconds"),
             )
         )
-    return ChannelMessageAdapter.prepare_inputs(body, inputs)[0]
+    clock = _seconds(body["period_end"])
+    dated = [dated_input(body, item, channels[item.channel_id], clock) for item in inputs]
+    return ChannelMessageAdapter.prepare_inputs(body, dated)[0]
 
 
 def first_interval(directory, manifest):
@@ -146,18 +211,15 @@ def cycle_frame(service, selected, context, session, body, start, end):
         frame = entity_frame(service, selected, context, manifest, body, end, sequence)
     else:
         names = manifest["environment"]["observation_names"][0]
-        features = vector_inputs(service, context, names, body, manifest["metadata"].get("training_building"))
+        features = vector_inputs(
+            service, context, names, body, manifest["metadata"].get("training_building")
+        )
         if "episode_step" in names:
             features["episode_step"] = sequence
         frame = {"site_id": site, "features": features}
     if frame.get("site_id") != site or frame.get("sequence", sequence) != sequence:
         raise ValueError("Meter sequence or installation differs from the Percepta cycle")
     return {**frame, "sequence": sequence, "_percepta_period": [tick, duration]}
-
-
-def native_session(selection, context):
-    selection_id = selection.get("selection_id", selection["digest"])
-    return str(uuid5(NAMESPACE_URL, json.dumps([selection["site_id"], context, selection_id])))
 
 
 def native_status(service, selection, context):

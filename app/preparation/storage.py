@@ -33,6 +33,8 @@ class LocalStore:
                 CREATE TABLE IF NOT EXISTS observation_steps (
                     session TEXT NOT NULL, sequence INTEGER NOT NULL, revision TEXT NOT NULL,
                     frame TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(session, sequence));
+                CREATE TABLE IF NOT EXISTS observation_session_origins (
+                    session TEXT PRIMARY KEY, origin TEXT NOT NULL, context_id TEXT);
                 CREATE TABLE IF NOT EXISTS typed_replay_steps (
                     session TEXT NOT NULL, sequence INTEGER NOT NULL, revision TEXT NOT NULL,
                     frame TEXT NOT NULL, receipt TEXT NOT NULL, PRIMARY KEY(session, sequence));

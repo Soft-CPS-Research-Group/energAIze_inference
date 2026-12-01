@@ -622,7 +622,7 @@ def test_percepta_executes_selected_policy_after_service_restart(managed):
     url = f"/inference/sites/{site}/models/energy/observe"
     route = "/admin/v1/observation-policy"
     headers = {"Authorization": "Bearer " + settings.percepta_cycle_token.get_secret_value()}
-    body = {"period_start": "2026-11-22T03:45:00Z", "period_end": "2026-11-22T04:00:00Z",
+    body = {"timestamp": "2026-11-22T04:00:00Z", "period_start": "2026-11-22T03:45:00Z", "period_end": "2026-11-22T04:00:00Z",
             "observations": {"non_shiftable_load": 5}}
     with TestClient(create_app(config=settings)) as client:
         _, context, activation = ready(client, config, request)
@@ -668,3 +668,49 @@ def test_percepta_executes_selected_policy_after_service_restart(managed):
         assert result.status_code == 200, result.text
         assert result.json()["observation"]["sequence"] == 1
         assert result.json()["observation"]["commands"] == receipt["commands"]
+
+
+def test_selected_vector_measurement_must_be_sourced_and_causal():
+    from app.core.execution import InputBinding
+    from app.preparation.percepta_observation import dated_input
+
+    binding = InputBinding("soc", "meter", ("entities","ev","final_values","0","value"), "number", "fraction", 60)
+    descriptor = {"generated": False, "final_values": [{"value": 0.6, "period_end": 60}]}
+    channel = {"role": "observation", "meaning": {"quantity": "state_of_charge"}}
+    body = {"entities": {"ev": descriptor}}
+    assert dated_input(body, binding, channel, 60) == binding
+    descriptor["generated"] = True
+    with pytest.raises(ValueError, match="generated"):
+        dated_input(body, binding, channel, 60)
+    descriptor["generated"] = False
+    descriptor["final_values"][0]["period_end"] = 120
+    with pytest.raises(ValueError, match="Future"):
+        dated_input(body, binding, channel, 60)
+
+
+def test_selected_vector_uses_forecast_available_for_the_decision():
+    from dataclasses import replace
+
+    from app.core.execution import InputBinding
+    from app.preparation.percepta_observation import dated_input
+
+    path = ("tariff", "values")
+    binding = InputBinding("price", "meter", path, "number", "EUR/kWh", 60)
+    channel = {"role": "forecast", "meaning": {"quantity": "energy_price"}}
+    descriptor = {
+        "generated": False,
+        "issued_at_seconds": 0,
+        "received_at_seconds": 59,
+        "values": [
+            {"period_start": 0, "period_end": 60, "value": 0.1},
+            {"period_start": 60, "period_end": 120, "value": 0.2},
+        ],
+    }
+    body = {"tariff": descriptor}
+    result = dated_input(body, binding, channel, 60)
+    assert result.path == (*path, "1", "value")
+    with pytest.raises(ValueError, match="outside decision window"):
+        dated_input(body, replace(binding, path=(*path, "0", "value")), channel, 60)
+    descriptor["received_at_seconds"] = 61
+    with pytest.raises(ValueError, match="unavailable"):
+        dated_input(body, binding, channel, 60)

@@ -191,6 +191,8 @@ def step(service, session, choice, frame, *, expected_selection=None, percepta_c
             digest,
             revision,
             table="observation_steps",
+            selection=selected,
+            percepta_context=percepta_context,
             build=lambda: open_engine(service, digest),
         )
         # A retry returns the original decision and cannot refresh its age or clear a later error.
@@ -228,7 +230,7 @@ def check_backend(backend, typed_only):
         )
 
 
-def advance(service, session, frame, digest, revision, *, table, build, typed_only=False):
+def advance(service, session, frame, digest, revision, *, table, build, typed_only=False, selection=None, percepta_context=None):
     """Advance the journal under service.work(); keep the two public session namespaces distinct."""
     if table not in ("observation_steps", "typed_replay_steps"):
         raise ValueError("Unknown observation journal")
@@ -248,6 +250,8 @@ def advance(service, session, frame, digest, revision, *, table, build, typed_on
     mutated = False
     try:
         with service.store.connection() as db:
+            if selection is not None:
+                db.execute("BEGIN IMMEDIATE")
             head = db.execute(
                 f"SELECT sequence,revision FROM {table} WHERE session=? ORDER BY sequence DESC LIMIT 1",
                 (session,),
@@ -256,6 +260,10 @@ def advance(service, session, frame, digest, revision, *, table, build, typed_on
                 raise PreparationError(
                     "revision_conflict", "Session belongs to another selection", status=409
                 )
+            if selection is not None:
+                from app.preparation.session_retention import check_origin
+
+                check_origin(db, session, selection, percepta_context, exists=bool(head))
             if head and sequence <= head["sequence"]:
                 prior = db.execute(
                     f"SELECT frame,receipt FROM {table} WHERE session=? AND sequence=?",
@@ -272,14 +280,17 @@ def advance(service, session, frame, digest, revision, *, table, build, typed_on
                 return receipt
             if head and sequence != head["sequence"] + 1:
                 raise PreparationError("sequence_gap", "Expected the next interval", status=409)
-            if (
+            while (
                 not head
                 and db.execute(f"SELECT COUNT(DISTINCT session) FROM {table}").fetchone()[0]
                 >= service.settings.max_stored_candidates
             ):
-                raise PreparationError(
-                    "session_limit", "Observation session retention limit reached", status=507
-                )
+                from app.preparation.session_retention import reclaim
+
+                if selection is None or not reclaim(service, db, selection, revision):
+                    raise PreparationError(
+                        "session_limit", "Observation session retention limit reached", status=507
+                    )
             engine, replayed = get_engine(service, (table, session), revision, db, build)
             check_backend(engine.backend, typed_only)
             mutated = True

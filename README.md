@@ -165,3 +165,5 @@ decisão, incluindo as previsões emitidas. O backend CPU devolve as propostas p
 equipamento associado à casa. Para consultar o oráculo, `algorithms.recorded_decisions.v1`
 recebe o identificador da casa e o intervalo absoluto do ensaio. A API devolve as
 ações registadas com `dispatched: false`.
+
+À quota de sessões, uma nova seleção pode recuperar o espaço de uma seleção anterior ou de uma sessão Percepta de um contexto substituído. Para retirar uma sessão administrativa terminada, use `DELETE /admin/v1/observation-policy/sessions/{session}` para a política selecionada ou `DELETE /admin/v1/policy/sessions/{session}` para o replay explícito. A sessão Percepta da seleção e contexto atuais permanece reservada. O último replay de uma revisão liberta a cópia partilhada do bundle quando a sessão é retirada.

@@ -436,6 +436,10 @@ def test_house_observation_summary_and_stale_switch_do_not_activate(setup):
         assert response.json()["dispatched"] is False
         assert client.get(route, headers=AUTH).json()["last_frames"] == 1
         assert client.get("/admin/v1/status", headers=AUTH).json()["lifecycle"]["activation_id"] is None
+        retire = session_url.removesuffix("/steps")
+        assert client.delete(retire).status_code == 401
+        assert client.delete(retire, headers=AUTH).json()["retired"]
+        assert not client.delete(retire, headers=AUTH).json()["retired"]
 
 
 def test_generic_policy_api_replays_sealed_vector_bundle_after_restart(setup, monkeypatch):
@@ -514,3 +518,6 @@ def test_recorded_sessions_continue_after_128_and_survive_source_removal(setup):
         assert final["commands"] == {"charger": 32.25}
         assert final["replayed_steps"] == 129
         assert final["backend"] == "offline_recording"
+        assert api.delete(f"/admin/v1/policy/sessions/{session}").status_code == 401
+        assert api.delete(f"/admin/v1/typed-policy/sessions/{session}", headers=AUTH).json()["retired"]
+        assert not api.delete(f"/admin/v1/policy/sessions/{session}", headers=AUTH).json()["retired"]
