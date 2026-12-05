@@ -19,6 +19,14 @@ Usar um processo Uvicorn por pasta de estado. A identidade da instalação fica 
 
 Em Docker, o [Compose gerido](../compose.preparation.yml) recebe as pastas do host em `BUNDLES_HOST_PATH` e `STATE_HOST_PATH` e monta-as em `/srv/inference/bundles` e `/var/lib/inference`. A pasta de estado tem de suportar bloqueio POSIX, SQLite e sincronização durável dos ficheiros. Não misturar este modo com `MODEL_MANIFEST_PATH`.
 
+O Compose base constrói com o `Dockerfile` CUDA. Para reutilizar uma imagem CPU
+já construída ou publicada, definir `INFERENCE_IMAGE` e usar `up --no-build`,
+mantendo as variáveis exigidas para interpolar o Compose. A configuração base
+cobre a API gerida e omite as variáveis de ligação do Percepta. Para ensaiar
+`/observe` com Docker, fornecer `DEPLOYMENT_MODEL_ID` e `PERCEPTA_CYCLE_TOKEN`
+no ambiente do serviço através de uma sobreposição explícita. A [sobreposição
+Jetson](../compose.jetson.yml) já passa essas variáveis e destina-se à Jetson.
+
 ## Primeiro ciclo: exemplo com dois carregadores
 
 Usar o [exemplo sintético](../examples/safety_demo) a partir da raiz do repositório, com o ambiente Python instalado. Os comandos abaixo usam Bash, curl e jq e destinam-se a uma instância local vazia. A pasta temporária serve apenas para esta demonstração. Para operação continuada, escolher uma pasta permanente.
@@ -91,9 +99,9 @@ A resposta inclui IDs de contexto, ativação e ciclo, proposta original, açõe
 
 ## Ligação direta do Percepta
 
-O Runtime configura o destino, a credencial de ciclo e o cabeçalho `X-Installation-Context`. A rota `/inference/sites/{site_id}/models/{model_id}/observe` aceita GET para consultar o estado e POST para receber a mensagem nativa do ciclo. O início e o fim do período têm de incluir o fuso horário. Se houver uma política selecionada no REC Manager, a resposta contém `observation` com as propostas e `dispatched: false`. Na ausência de seleção, uma ativação pronta devolve `decision` com as ações, a ativação, o contexto e o identificador do ciclo.
+O Runtime configura o destino, a credencial de ciclo e o cabeçalho `X-Installation-Context`. A rota `/inference/sites/{site_id}/models/{model_id}/observe` aceita GET para consultar o estado e POST para receber a mensagem nativa do ciclo. O início e o fim do período têm de incluir o fuso horário. Com uma política de observação selecionada e um contexto utilizável, a resposta contém `observation` com as propostas e `dispatched: false`. A seleção tem prioridade nesta rota e pode funcionar antes da primeira ativação. Na ausência de seleção, a rota exige uma ativação pronta e devolve `decision` com as ações, a ativação, o contexto e o identificador do ciclo. A rota autenticada `/inference/v2` continua a usar a ativação operacional.
 
-Uma nova versão ativada no mesmo contexto passa a responder na mesma rota. Se mudar o contexto da instalação, usar **Connect active model** em Deployment e aplicar a revisão do Percepta. O percurso operacional exige uma ativação pronta. Um pedido com um contexto desatualizado responde 409.
+Sem uma política de observação selecionada, uma nova versão ativada no mesmo contexto passa a responder na mesma rota. Para trocar um bundle num papel CPU já aplicado, consultar a [seleção no Runtime](https://github.com/Soft-CPS-Research-Group/bounded-context-be/blob/main/docs/percepta/deployment-workspace.md#selecting-and-restoring-a-bundle-on-a-running-cpu-role). Se mudar o contexto da instalação, seguir a [reconciliação da instalação e da ligação Percepta](https://github.com/Soft-CPS-Research-Group/bounded-context-be/blob/main/docs/percepta/deployment-workspace.md#managed-installation-context). Um pedido com um contexto desatualizado responde 409. A verificação expirada ou suspensa pode devolver 503, conforme o [contrato HTTP](api_contract.md#runtime-verified-installation-context).
 
 ## Mensagem, algoritmos e limites físicos
 
@@ -173,21 +181,28 @@ Percepta sintéticas; não envia comandos a equipamentos nem configura o produto
 ## Troca, reinício e diagnóstico
 
 - **Mesmo contexto, novo algoritmo:** preparar e avaliar o candidato. Ativar com uma nova chave de idempotência e os IDs atuais. A execução anterior continua até à publicação integral da nova versão. Repetir o mesmo pedido com a mesma chave devolve o recibo original, sem reativar.
-- **Mudou a casa ou o formato da mensagem:** coordenar a mudança com o produtor e o consumidor. Declarar a instalação atual com os IDs anteriores, ativar o candidato compatível e distribuir os novos IDs depois de confirmar `/ready`. Ciclos já aceites podem terminar com os IDs antigos; o consumidor deve descartá-los. O ID de ciclo não define expiração de comandos.
+- **Mudou a casa ou o formato da mensagem:** coordenar a mudança com o produtor e o consumidor. Declarar a instalação atual com os IDs anteriores, ativar o candidato compatível e distribuir os novos IDs depois de confirmar `/ready`. Nos contextos verificados pelo Runtime, a Inference volta a confirmar os IDs e a validade da verificação enquanto processa o ciclo. O consumidor deve também rejeitar respostas que já não correspondam à execução atual. O ID de ciclo não define expiração de comandos.
 - **Reinício ou retorno à versão anterior:** o serviço recupera a geração confirmada na pasta de estado. Se os ficheiros ou o provider já não forem válidos, fica indisponível. Para voltar a um bundle anterior, pedir nova ativação e revalidar contra a instalação atual. Não apagar linhas de SQLite nem trocar ficheiros de um snapshot em uso.
-- **Consultar o estado:** `GET /health` verifica o processo; `GET /ready` indica se pode servir. Usar `GET /admin/v1/status` para estado local, `GET /admin/v1/installation` para o contexto e `GET /admin/v1/activations/{id}` para uma ativação. Após timeout, consultar a operação: o prazo impede publicação tardia, mas não interrompe à força código nativo.
+- **Consultar o estado:** `GET /health` verifica o processo. `GET /ready` verifica a ativação operacional. Para uma política de observação selecionada, consultar o GET da rota Percepta com o token e contexto atuais. Usar `GET /admin/v1/status` para estado local, `GET /admin/v1/installation` para o contexto e `GET /admin/v1/activations/{id}` para uma ativação. Após timeout, consultar a operação: o prazo impede publicação tardia, mas não interrompe à força código nativo.
 - **Interpretar erros:** 400 indica entrada consumida inválida; 401, autenticação; 409, conflito de revisão/estado; 422, contrato ou perfil incompatível; 429, capacidade concorrente esgotada; 503, indisponibilidade; 507, limite de armazenamento/histórico. Uma falha nativa pode devolver 500. Consultar também o resultado das operações assíncronas.
 - **Dimensionar:** por omissão, quatro preparações pendentes/em curso, 64 registos de candidatos, 512 MiB por cópia, 4 GiB para snapshots e quatro inferências concorrentes. As definições correspondentes são `MAX_PENDING_PREPARATIONS`, `MAX_STORED_CANDIDATES`, `MAX_CANDIDATE_BYTES`, `MAX_SNAPSHOT_STORAGE_BYTES` e `MAX_CONCURRENT_INFERENCES`. Estes valores não limitam toda a memória consumida por um modelo.
 
 ### Avaliação da política escolhida no REC Manager
 
 A seleção de observação da casa fica no diretório persistente da instância.
+O fluxo do Runtime prepara a entrega e chama `PUT /admin/v1/observation-policy`
+com o identificador `upload`, a escolha `choice`, o hash `digest` do manifesto
+e a escolha `previous`. O serviço valida a entrega em `incoming-<upload>`.
 `GET /admin/v1/observation-policy` devolve a revisão, o backend e a última avaliação.
 `POST /admin/v1/observation-policy/evaluations` recebe `choice` e uma sequência
 de até 128 `frames`. Para TI-MARL V2, cada frame segue o manifesto tipado. Para
 um RBC, inclui `site_id` e `features` nas unidades e na ordem temporal do treino.
 Cada avaliação começa no estado inicial da política e devolve propostas por equipamento.
 A ativação operacional mantém o seu próprio ciclo de vida.
+
+O [replay de gravações gerido pelo Runtime](https://github.com/Soft-CPS-Research-Group/bounded-context-be/blob/main/docs/percepta/deployment-workspace.md#preserving-a-recorded-replay)
+guarda a seleção e o recibo no Runtime. No Inference, o contrato
+`algorithms.recorded_decisions.v1` usa a [API de replay explícito](../README.md#avaliar-um-bundle-de-qualquer-comparador).
 
 Se houver uma política selecionada no REC Manager, o POST do Percepta devolve
 `observation` com a escolha, o hash do manifesto, o ciclo, a unidade de cada
