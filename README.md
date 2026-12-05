@@ -4,7 +4,15 @@ Serviço HTTP que executa um algoritmo para uma instalação. Recebe observaçõ
 
 ### Policies trained in Algorithms
 
-Run `algorithms-inference BUNDLE NEW_DIRECTORY --building BUILDING --site-id SITE` in the producer environment, or configure `bundle.inference_site` in the training job. Use the resulting `artifact_manifest.json` with the normal candidate preparation API, the manifest hash and the installation's input and actuator bindings. The delivery seals its files and checks the trained reference actions. Output conversions declare the physical units and separate positive and negative scale factors.
+Run `algorithms-inference BUNDLE NEW_DIRECTORY --building BUILDING --site-id SITE` in the producer environment, or configure `bundle.inference_site` in the training job. The delivery seals its files and checks reference actions. Output conversions declare the physical units and separate positive and negative scale factors. Choose the consumer path by the delivered manifest:
+
+| Delivery | Inference path |
+| --- | --- |
+| ONNX, `rule_based` or vector `algorithms_bundle` | Use candidate preparation with the manifest hash and the installation's input and actuator bindings. Managed activation requires v2 configuration with `channels-1`. A sealed vector delivery can also be evaluated through the policy API. |
+| `algorithms.typed_site.v1` or `algorithms.entity_site.v1` | Use `/admin/v1/policy/evaluations`, its step-by-step session, or the selected-observation path when the inputs are supported. |
+| `algorithms.recorded_decisions.v1` | Use the explicit policy replay API with the site's recorded intervals. |
+
+See the [producer's delivery guide](https://github.com/Soft-CPS-Research-Group/Algorithms/blob/main/docs/inference_bundle.md#deliver-a-policy-to-one-site) for format-specific export arguments.
 
 The CPU, CUDA server and JetPack 5 release Dockerfiles install the Algorithms interpreter at `/opt/algorithms/bin/python`. Set the Actions variable `ALGORITHMS_RUNTIME_DIGEST` to the multi-architecture digest from the official Algorithms `runtime-distribution` job. While that variable is unset, pushes to `main` run the inference tests and leave image publication pending. Once configured, the next successful push can publish the server image. JetPack 5 uses the ARM64 CPU wheel for Algorithms workers and TensorRT for supported ONNX graphs. The CUDA server image includes PyTorch for CUDA 12.4.
 
@@ -17,7 +25,7 @@ docker build --build-arg ALGORITHMS_RUNTIME_IMAGE -f Dockerfile.cpu -t energaize
 
 With a local Algorithms checkout, build its wheel, stage it with `docker/runtime/package.sh`, and pass the staging directory as `--build-context algorithms_release=/absolute/path/to/stage` in place of the image argument. The same context works with the Training API Dockerfile.
 
-For the worker, bind `episode_step` to the physical decision sequence and deliver every interval, in order. A managed activation journals each worker interval and its proposal. On restart or worker failure it verifies the saved decisions once in order before continuing. For an activation created before journalling was available, supply the missing historical intervals from the exported start once. The default startup and response timeout is 60 seconds, configurable via `ALGORITHMS_RUNTIME_TIMEOUT_SECONDS`. Preparation and activation leave installation permissions, safety checks and equipment routing in control of the site.
+For an active vector `algorithms_bundle` worker, bind `episode_step` to the physical decision sequence and deliver every interval in order. A managed activation journals each worker interval and its proposal. On restart or worker failure it verifies the saved decisions once in order before continuing. For an activation created before journalling was available, supply the missing historical intervals from the exported start once. The default startup and response timeout is 60 seconds, configurable via `ALGORITHMS_RUNTIME_TIMEOUT_SECONDS`. Preparation and activation leave installation permissions, safety checks and equipment routing in control of the site.
 
 
 ### Avaliar um bundle de qualquer comparador
@@ -51,7 +59,7 @@ Num checkout novo, criar o ambiente na raiz do repositório com Python 3.10, a v
 
 ```sh
 python3.10 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install -r requirements-cpu.txt
 .venv/bin/python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
@@ -137,6 +145,8 @@ A pasta deve ser temporária e removida depois. Os modelos, referências e
 containers deste ensaio foram removidos; VPN, drivers, worker e piloto preservados.
 
 ## Alterar e verificar o código
+
+O [guia para agentes](AGENTS.md) reúne os contratos a preservar, os pontos de entrada e os testes por percurso.
 
 | Alteração | Começar em |
 | --- | --- |

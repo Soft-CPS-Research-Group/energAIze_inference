@@ -408,18 +408,20 @@ recheck the installation and activation before executing a queued cycle and befo
 its result. At these lifecycle checks, a superseded context or activation returns HTTP 409.
 Expired or suspended verification returns HTTP 503.
 
-`POST /inference/sites/{site_id}/models/{model_id}/observe` has two response shapes. With an
-active model and no selected observation policy, it returns a `decision` for one model and
+`POST /inference/sites/{site_id}/models/{model_id}/observe` has two response shapes. With a
+ready activation and no selected observation policy, it returns a `decision` for one model and
 cycle. `proposed_actions` contains the original algorithm output. `actions` contains the values
 after the local safety policy, and `safety.changes` records any suggested or applied corrections.
 Use `cycle_id` to correlate responses across models and retain the activation, bundle and
-installation references with each proposal. Percepta owns selection between proposals.
+installation references with each proposal. Percepta owns selection between proposals and
+the separate authorized dispatch path. A nested `decision` supplies evidence for that path.
 
-With an exported policy selected for observation, the same endpoint returns an
-`observation` receipt. It includes the cycle, context, bundle digest, backend, commands and
-`dispatched: false`. On this path the service checks the selected policy and the validity of
-the installation before predicting and recording the interval. A failed verification leaves
-the interval available for retry after the context is renewed.
+With an exported policy selected for observation, that selection takes precedence on this
+endpoint. It can run with a usable declared installation before any activation and returns an
+`observation` receipt with the cycle, context, bundle digest, backend, commands and
+`dispatched: false`. The service checks the selected policy and installation before predicting
+and recording the interval. A failed verification leaves the interval available for retry after
+the context is renewed. `/inference/v2` continues to use the active generation.
 
 Existing manually declared contexts remain supported. Migrating a store to
 Runtime verification requires an explicit declaration. Once the Runtime
