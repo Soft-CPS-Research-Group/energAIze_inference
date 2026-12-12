@@ -7,7 +7,9 @@ from app.core.errors import InputError
 from app.adapters.channel_message import (
     UNITS,
     finite_number,
+    interval_hours,
     period_timestamp,
+    physical_number,
     read_path,
     timestamp_evidence,
 )
@@ -105,7 +107,22 @@ def _observation(body, channel, unit, clock):
     vector = value if meaning["value_type"] == "number_vector" else [value]
     if not isinstance(vector, list) or not vector:
         raise ValueError("Expected a nonempty meter value")
-    values = [_number(_number(v, source, declared), declared, unit) for v in vector]
+    if source in UNITS and declared in UNITS and unit in UNITS:
+        semantics = meaning["value_semantics"]
+        seconds = meaning.get("interval_seconds")
+        row = record if descriptor else None
+        if UNITS[source][0] != UNITS[declared][0] and UNITS[source][0] == UNITS[unit][0]:
+            # The physical reading still has to satisfy the declared installation contract.
+            interval_hours(descriptor, row, semantics, source, seconds)
+        if any(UNITS[source][0] != UNITS[u][0] for u in (declared, unit)) and row:
+            if _seconds(row["period_end"]) > clock:
+                raise ValueError("Source interval ends after the decision")
+        values = [
+            physical_number(v, source, unit, descriptor=descriptor, record=row, semantics=semantics, seconds=seconds)
+            for v in vector
+        ]
+    else:
+        values = [_number(_number(v, source, declared), declared, unit) for v in vector]
     reading = {
         "value": values,
         "timestamp_seconds": measured,

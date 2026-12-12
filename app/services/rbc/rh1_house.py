@@ -535,7 +535,9 @@ class Rh1HouseRuntime:
         future_avg_price = self._average_interpolated_price(prices)
         price_regime = self._price_regime(payload, prices, price_now)
 
-        non_shiftable_load = _safe_float(payload.get("non_shiftable_load"), 0.0)
+        non_shiftable_load = _safe_float(
+            payload.get("derived_data.non_shiftable_load_kw", payload.get("non_shiftable_load")), 0.0
+        )
         solar_generation = self._extract_solar_generation(payload, warnings)
         community_import_kw = self._community_component_kw(payload, cfg.community_energy_in_key)
         community_export_kw = self._community_component_kw(payload, cfg.community_energy_out_key)
@@ -1101,7 +1103,10 @@ class Rh1HouseRuntime:
         return _clamp(normalized, 0.0, 1.0)
 
     def _extract_solar_generation(self, payload: Dict[str, Any], warnings: List[str]) -> float:
-        # RH1 telemetry provides PV production as interval energy (kWh),
+        native = _maybe_float(payload.get("derived_data.solar_generation_kw"))
+        if native is not None:
+            return max(native, 0.0)
+        # Historical RH1 telemetry provides PV production as interval energy (kWh),
         # so convert to power using the configured control interval.
         interval_hours = max(self._decision_interval_hours(), 1e-9)
         total = 0.0

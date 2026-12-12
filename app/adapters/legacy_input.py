@@ -5,13 +5,41 @@ This adapter is not the future versioned installation/message contract.
 
 from typing import Any, Dict
 
+from app.adapters.channel_message import UNITS, interval_hours, period_timestamp, physical_number
 from app.core.contracts import Features, Pipeline
+from app.core.errors import InputError
 from app.utils.flatten import flatten_payload
 
 
 def _select_agent_features(features: Dict[str, Any], pipeline) -> Dict[str, Any]:
     _ = pipeline
     return dict(features)
+
+
+def native_house_power(features, field):
+    """Read the unique, measured mean on this house controller's cycle."""
+    try:
+        start, end = (period_timestamp(features[k]) for k in ("period_start", "period_end"))
+        if start.utcoffset() is None or end.utcoffset() is None or end <= start:
+            raise ValueError("Invalid cycle interval")
+        parameter = features["derived_data"][field]
+        rows = [
+            row for row in parameter["values"]
+            if period_timestamp(row["period_start"]) == start and period_timestamp(row["period_end"]) == end
+        ]
+        if len(rows) != 1:
+            raise ValueError("Expected one measured value for the cycle")
+        source = parameter["measurement_unit"]
+        if source not in UNITS:
+            raise ValueError(f"Unknown energy or power unit {source}")
+        row = rows[0]
+        interval = dict(descriptor=parameter, record=row, semantics="interval")
+        # Validate source quality and the stated aggregation even for native kW.
+        if UNITS[source][0] == "power":
+            interval_hours(parameter, row, "interval", source)
+        return physical_number(row["value"], source, "kW", **interval)
+    except (AttributeError, KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise InputError("interval_unavailable", f"Invalid {field}: {exc}", f"/features/derived_data/{field}") from exc
 
 
 def _normalize_agent_input(selected_features: Dict[str, Any], pipeline) -> Dict[str, Any]:
@@ -25,6 +53,12 @@ def _normalize_agent_input(selected_features: Dict[str, Any], pipeline) -> Dict[
         raise KeyError("Missing required object 'observations' for this bundle")
 
     normalized = dict(observations)
+    if artifact_cfg.get("strategy") == "rh1_house_rbc_v1" and "derived_data" in selected_features:
+        if not isinstance(selected_features["derived_data"], dict):
+            raise InputError("input_type_invalid", "Expected a derived_data object", "/features/derived_data")
+        for field in ("non_shiftable_load", "solar_generation"):
+            if field in selected_features["derived_data"]:
+                normalized[f"derived_data.{field}_kw"] = native_house_power(selected_features, field)
     top_forecasts = selected_features.get("forecasts")
     if isinstance(top_forecasts, dict) and "forecasts" not in normalized:
         normalized["forecasts"] = dict(top_forecasts)

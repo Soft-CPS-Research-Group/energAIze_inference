@@ -663,3 +663,40 @@ def test_rh1_smoke_with_example_message(rh1_client):
     body = response.json()
     assert "actions" in body
     assert "0" in body["actions"]
+
+
+def test_rh1_uses_dated_native_mean_or_interval_energy_with_historical_envelope(rh1_client):
+    from app.adapters.legacy_input import prepare_legacy_input
+
+    message = json.loads(MESSAGE_PATH.read_bytes())[0]
+    message.update(period_start="2026-09-01 10:00:00 +0000", period_end="2026-09-01 10:01:00 +0000")
+    native = {
+        "generated": False,
+        "measurement_unit": "kW",
+        "aggregation_method": "average",
+        "values": [{"period_start": message["period_start"], "period_end": message["period_end"], "value": 3.0}],
+    }
+    message["derived_data"] = {"solar_generation": native, "non_shiftable_load": copy.deepcopy(native)}
+    message["derived_data"]["non_shiftable_load"]["values"][0]["value"] = 1.75
+    message["entities"] = {"pv": {"parameters": {"energy": {"measurement_unit": "kWh"},
+                                                 "power": {"measurement_unit": "kW"}}}}
+    pipeline = store.get_pipeline()
+    prepared = prepare_legacy_input(message, pipeline)
+    assert prepared["derived_data.non_shiftable_load_kw"] == pytest.approx(1.75)
+    assert pipeline.agent._rh1_runtime._extract_solar_generation(prepared, []) == pytest.approx(3.0)
+    actions = _run(rh1_client, message)
+    for parameter in message["derived_data"].values():
+        parameter.update(measurement_unit="kWh", aggregation_method="sum")
+        parameter["values"][0]["value"] /= 60
+    assert _run(rh1_client, message) == pytest.approx(actions)
+    for invalid in (
+        {"generated": True},
+        {"quality": "BAD"},
+        {"aggregation_method": "last_value", "measurement_unit": "kW"},
+        {"values": [dict(native["values"][0], period_end=message["period_start"])]},
+    ):
+        bad = copy.deepcopy(message)
+        bad["derived_data"]["solar_generation"].update(invalid)
+        response = rh1_client.post("/inference", json={"features": bad})
+        assert response.status_code == 400
+        assert response.json()["detail"]["code"] == "interval_unavailable"
