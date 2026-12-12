@@ -119,6 +119,7 @@ def vector_inputs(service, context_id, names, body, building=None):
                 meaning["value_type"],
                 meaning["unit"],
                 meaning.get("interval_seconds"),
+                value_semantics=meaning["value_semantics"],
             )
         )
     clock = _seconds(body["period_end"])

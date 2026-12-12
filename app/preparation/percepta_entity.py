@@ -5,7 +5,7 @@ import json
 import math
 from app.adapters.channel_message import timestamp_evidence
 
-from app.adapters.channel_message import UNITS, period_timestamp, read_path
+from app.adapters.channel_message import UNITS, period_timestamp, physical_number, read_path
 from app.adapters.site_delivery import sealed_path
 
 VISITS = {"charger_to_ev_connected": "connected", "charger_to_ev_incoming": "incoming"}
@@ -50,19 +50,19 @@ def target_unit(kind, feature):
     return None
 
 
-def number(value, unit, expected):
+def number(value, unit, expected, **interval):
     if type(value) is bool and unit in ("boolean", "bool", "1") and expected is None:
         return float(value)
     if type(value) not in (int, float) or not math.isfinite(value):
         raise ValueError("A finite numerical reading is required")
+    if unit in UNITS and expected in UNITS:
+        return physical_number(value, unit, expected, **interval)
     if not expected or expected == unit:
         return value
     if expected == "fraction" and unit in ("%", "percent", "1", "pu"):
         return value / 100 if unit in ("%", "percent") else value
     if expected == "EUR/kWh" and unit in ("€/kWh", "EUR/MWh"):
         return value / 1000 if unit == "EUR/MWh" else value
-    if unit in UNITS and expected in UNITS and UNITS[unit][0] == UNITS[expected][0]:
-        return value * UNITS[unit][1] / UNITS[expected][1]
     raise ValueError(f"Cannot bind a {unit} reading to a {expected} training input")
 
 
@@ -186,6 +186,7 @@ class BoundReadings:
             raise ValueError(f"Expected measured previous-interval evidence for {feature}")
         # Native Percepta paths may address the first element in a mixed-age array.
         # Select the unique dated reading on the decision boundary.
+        interval = {}
         for key in ("final_values", "values"):
             if key not in path:
                 continue
@@ -226,6 +227,8 @@ class BoundReadings:
                     not in ("NOMINAL", "VALID", "MEASURED", "GOOD")
                 ):
                     raise ValueError(f"Missing usable measurement quality for {entity}/{feature}")
+            interval = dict(descriptor=descriptor, record=hits[0], semantics=meaning.get("value_semantics"),
+                            seconds=self.seconds)
             value, unit = hits[0]["value"], descriptor.get("measurement_unit", meaning["unit"])
             break
         else:
@@ -239,7 +242,7 @@ class BoundReadings:
         if vector:
             if not isinstance(value, list) or not value:
                 raise ValueError(f"Missing measured programme vector for {entity}/{feature}")
-            return [number(v, unit, expected) for v in value]
+            return [number(v, unit, expected, **interval) for v in value]
         if feature.endswith("_time_step"):
             if isinstance(value, str) or unit in ("unix_s", "unix_seconds"):
                 stamp = date(value).timestamp() if isinstance(value, str) else value
@@ -255,7 +258,7 @@ class BoundReadings:
             if not isinstance(value, str) or not value:
                 raise ValueError(f"Expected a measured identity for {feature}")
             return value
-        return number(value, unit, expected)
+        return number(value, unit, expected, **interval)
 
     def forecasts(self, *, candidate, model_now, pv_required=True):
         from app.preparation.percepta_typed import ForecastUnavailable, _forecast

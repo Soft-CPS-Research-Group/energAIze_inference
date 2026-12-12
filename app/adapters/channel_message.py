@@ -12,8 +12,6 @@ from app.core.execution import ExecutionContext
 
 PROFILE = "percepta.mongo-message.v0"
 REVISION = "channels-1"
-# Same-dimension scale conversions only. Energy/power conversion needs an
-# explicit integration/averaging contract and is deliberately not guessed.
 UNITS = {"W": ("power", 1), "kW": ("power", 1000), "MW": ("power", 1000000),
          "Wh": ("energy", 1), "kWh": ("energy", 1000), "MWh": ("energy", 1000000)}
 
@@ -74,7 +72,61 @@ def period_timestamp(value):
         return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
-def interval_value(readings, descriptor, features, seconds, path):
+def interval_hours(descriptor, record, semantics, source, expected_seconds=None):
+    """Prove the source is an interval total or mean before changing its dimension."""
+    operation = (descriptor or {}).get("aggregation_method")
+    accepted = ("sum",) if UNITS[source][0] == "energy" else ("average", "mean")
+    if semantics != "interval" or operation not in accepted:
+        raise ValueError(f"Expected a measured interval with {accepted} aggregation for {source}")
+    if descriptor.get("generated") is not False:
+        raise ValueError("A sourced interval is required")
+    for evidence in (record, descriptor):
+        if (
+            not isinstance(evidence, dict)
+            or evidence.get("estimated")
+            or evidence.get("fault_mode")
+            or str(evidence.get("availability", "AVAILABLE")).upper() != "AVAILABLE"
+            or str(evidence.get("quality", "NOMINAL")).upper() not in ("NOMINAL", "VALID", "MEASURED", "GOOD")
+        ):
+            raise ValueError("A usable measured interval is required")
+    try:
+        start, end = (period_timestamp(record[key]) for key in ("period_start", "period_end"))
+        if start.utcoffset() is None or end.utcoffset() is None:
+            raise ValueError
+        seconds = (end - start).total_seconds()
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError("A dated interval with timezone offsets is required") from exc
+    if seconds <= 0 or (expected_seconds is not None and seconds != expected_seconds):
+        raise ValueError("Invalid source interval duration")
+    return seconds / 3600
+
+
+class NonfiniteConversion(ValueError):
+    """The input was finite but conversion overflowed."""
+
+
+def physical_number(value, source, target, *, descriptor=None, record=None, semantics=None, seconds=None):
+    old_dimension, old_scale = UNITS[source]
+    new_dimension, new_scale = UNITS[target]
+    if not finite_number(value):
+        raise ValueError("A finite numerical reading is required")
+    if old_dimension == "power" and descriptor:
+        operation = descriptor.get("aggregation_method")
+        if ((semantics == "instantaneous" and operation in ("average", "mean"))
+                or (semantics == "interval" and operation == "last_value")):
+            raise ValueError("Measured power aggregation differs from the channel semantics")
+    if source == target:
+        return value
+    if old_dimension != new_dimension:
+        hours = interval_hours(descriptor, record, semantics, source, seconds)
+        value = value * hours if old_dimension == "power" else value / hours
+    result = value * (old_scale / new_scale)
+    if not finite_number(result):
+        raise NonfiniteConversion("Unit conversion produced a nonfinite value")
+    return result
+
+
+def interval_record(readings, descriptor, features, seconds, path):
     """Select the sourced interval covering the cycle start, even if prior values are present."""
     def timestamp(key, record):
         date = period_timestamp(record[key])
@@ -89,8 +141,8 @@ def interval_value(readings, descriptor, features, seconds, path):
             for reading in readings:
                 start = timestamp("period_start", reading)
                 end = timestamp("period_end", reading)
-                if start <= anchor < end and (end - start).total_seconds() == seconds:
-                    matches.append(reading["value"])
+                if "value" in reading and start <= anchor < end and (end - start).total_seconds() == seconds:
+                    matches.append(reading)
         if len(matches) == 1:
             return matches[0]
     except (AttributeError, KeyError, TypeError, ValueError):
@@ -116,8 +168,12 @@ class ChannelMessageAdapter:
         for binding in inputs:
             value, descriptor = read_path(features, binding.path)
             path = pointer(binding.path)
-            if binding.path[-1] == "final_values" and binding.interval_seconds is not None:
-                value = interval_value(value, descriptor, features, binding.interval_seconds, path)
+            record = None
+            if descriptor is not None and binding.path[-1] == "value":
+                record = read_path(features, binding.path[:-1])[0]
+            if binding.path[-1] in ("final_values", "values") and binding.interval_seconds is not None:
+                record = interval_record(value, descriptor, features, binding.interval_seconds, path)
+                value = record["value"]
             valid = {
                 "number": finite_number,
                 "boolean": lambda x: type(x) is bool,
@@ -151,14 +207,19 @@ class ChannelMessageAdapter:
                     # alone cannot prove the producer's forecast horizon.
                     if "frequency_seconds" in descriptor and not math.isclose(horizon, source_interval * len(descriptor["values"]), rel_tol=1e-9):
                         raise InputError("horizon_mismatch", "Horizon differs from frequency times forecast length", path)
-            if source_unit != binding.unit:
-                source, target = UNITS.get(source_unit), UNITS.get(binding.unit)
-                if binding.value_type != "number" or not source or not target or source[0] != target[0]:
-                    raise InputError("unit_mismatch", "No supported conversion between message and channel units", path)
-                value = value * (source[1] / target[1])
-                converted = True
-                if not finite_number(value):
-                    raise InputError("input_nonfinite", "Unit conversion produced a nonfinite value", path)
+            if binding.value_type == "number" and source_unit in UNITS and binding.unit in UNITS:
+                try:
+                    value = physical_number(
+                        value, source_unit, binding.unit, descriptor=descriptor, record=record,
+                        semantics=binding.value_semantics, seconds=binding.interval_seconds,
+                    )
+                except (NonfiniteConversion, OverflowError) as exc:
+                    raise InputError("input_nonfinite", str(exc), path) from exc
+                except ValueError as exc:
+                    raise InputError("unit_mismatch", str(exc), path) from exc
+                converted = source_unit != binding.unit
+            elif source_unit != binding.unit:
+                raise InputError("unit_mismatch", "No supported conversion between message and channel units", path)
             if binding.classes is not None and not any(type(value) is type(item) and value == item for item in binding.classes):
                 # JSON integers and floats represent the same numerical class.
                 if not (finite_number(value) and any(finite_number(item) and value == item for item in binding.classes)):

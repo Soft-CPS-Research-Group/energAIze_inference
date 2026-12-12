@@ -454,3 +454,38 @@ def test_encoder_categories_must_match_channel_type(bound_setup):
         candidate = store_and_prepare(client, config, request)
         assert candidate["state"] == "rejected"
         assert any(issue["code"] == "encoder_classes_type" for issue in candidate["compatibility"]["issues"])
+
+
+def test_channel_reads_dated_interval_power_and_energy_without_assuming_the_model_cadence():
+    from dataclasses import replace
+    from app.core.execution import InputBinding
+    from app.core.errors import InputError
+
+    start, end = "2026-09-01 10:00:00 +0000", "2026-09-01 10:01:00 +0000"
+    row = {"period_start": start, "period_end": end, "value": 3.0}
+    descriptor = {"values": [row], "generated": False, "aggregation_method": "average", "measurement_unit": "kW"}
+    body = {"period_start": start, "period_end": end, "derived_data": {"solar_generation": descriptor}}
+    binding = InputBinding("solar", "meter", ("derived_data", "solar_generation", "values"),
+                           "number", "kWh", 60, value_semantics="interval")
+
+    def read(bound):
+        return ChannelMessageAdapter.prepare_inputs(body, [bound])[0]["solar"]
+
+    assert read(binding) == pytest.approx(0.05)
+    power = replace(binding, unit="kW")
+    assert read(power) == pytest.approx(3.0)
+    with pytest.raises(InputError, match="aggregation"):
+        read(replace(power, value_semantics="instantaneous"))
+    descriptor.update(measurement_unit="kWh", aggregation_method="sum")
+    row["value"] = 0.05
+    assert read(power) == pytest.approx(3.0)
+    descriptor["generated"] = True
+    with pytest.raises(InputError):
+        read(power)
+    descriptor.update(generated=False, quality="BAD")
+    with pytest.raises(InputError):
+        read(power)
+    descriptor.pop("quality")
+    row["period_start"] = end
+    with pytest.raises(InputError):
+        read(power)

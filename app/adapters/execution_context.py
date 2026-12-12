@@ -19,7 +19,7 @@ def compile_context(config, manifest, candidate_id):
     return ExecutionContext(identity, tuple(
         InputBinding(r.name, inputs[r.name].channel_id, tuple(inputs[r.name].message_path),
                      r.meaning.value_type, r.meaning.unit, r.meaning.interval_seconds,
-                     tuple(e.params["classes"]) if e.type == "OnehotEncoding" else None)
+                     tuple(e.params["classes"]) if e.type == "OnehotEncoding" else None, r.meaning.value_semantics)
         for r, e in zip(config.bundle.inputs, encoders)
     ), tuple(
         OutputBinding(r.name, outputs[r.name].channel_id, outputs[r.name].equipment_id, r.meaning.unit)
