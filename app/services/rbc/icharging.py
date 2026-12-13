@@ -328,6 +328,24 @@ def _reduce_actions_for_line(
                 break
 
 
+def _board_limit_scope(data: Dict[str, Any]) -> str:
+    scope = data.get("board_limit_scope", "site_import")
+    if scope not in ("site_import", "charger_setpoints"):
+        raise ValueError("Invalid board_limit_scope")
+    if scope == "charger_setpoints":
+        limit = _maybe_float(data.get("max_board_kw"))
+        if limit is None or not math.isfinite(limit) or limit <= 0:
+            raise ValueError("Charger setpoints require a positive finite max_board_kw")
+    if scope == "charger_setpoints" and any(
+        data.get(key) for key in (
+            "site_available_headroom_key", "site_meter_import_key", "site_meter_export_key",
+            "unmanaged_session_groups", "emit_session_source_actions",
+        )
+    ):
+        raise ValueError("Charger setpoint limits require direct, individually managed outlets")
+    return scope
+
+
 @dataclass
 class IchargingRuntimeConfig:
     max_board_kw: float
@@ -415,10 +433,12 @@ class IchargingRuntimeConfig:
     unmanaged_session_power_key: str = "power"
     exclusive_charger_groups: List[List[str]] = field(default_factory=list)
     exclusive_group_strategy: str = "highest_power"
+    board_limit_scope: str = "site_import"
 
     @classmethod
     def from_dict(cls, payload: Dict[str, Any]) -> "IchargingRuntimeConfig":
         data = dict(payload)
+        scope = _board_limit_scope(data)
         vehicle_capacities = {
             str(key): _safe_float(value, 0.0)
             for key, value in (data.pop("vehicle_capacities", {}) or {}).items()
@@ -487,6 +507,7 @@ class IchargingRuntimeConfig:
         if exclusive_group_strategy != "highest_power":
             exclusive_group_strategy = "highest_power"
         cfg = cls(
+            board_limit_scope=scope,
             max_board_kw=_safe_float(data.pop("max_board_kw", 0.0)),
             charger_limit_kw=_safe_float(data.pop("charger_limit_kw", 0.0)),
             chargers=dict(data.pop("chargers", {})),
@@ -843,6 +864,46 @@ class ChargerState:
     flex_log: Dict[str, Any] = field(default_factory=dict)
 
 
+def _bound_setpoints(
+    cfg: IchargingRuntimeConfig | BreakerOnlyConfig,
+    states: Dict[str, ChargerState],
+    actions: Dict[str, float],
+    floors: Dict[str, float],
+    per_phase_limit: float,
+    preferred: Optional[Dict[str, float]] = None,
+) -> None:
+    """Reserve every idle offer, then curtail connected offers before rounding down."""
+    active = [cid for cid, st in states.items() if st.connected]
+    minima = [preferred, floors] if preferred is not None else [floors]
+    for cid, st in states.items():
+        phases = st.phases or []
+        if cfg.line_limits and (
+            len(set(phases)) != st.n_phases or not set(phases).issubset(cfg.line_limits)
+        ):
+            raise ValueError(f"Missing or invalid phase assignment for {cid}")
+        if not math.isfinite(actions[cid]) or not 0 <= floors[cid] <= st.max_kw:
+            raise ValueError(f"Invalid allocation for {cid}")
+        actions[cid] = _clamp(actions[cid], floors[cid], st.max_kw)
+
+    for line, info in cfg.line_limits.items():
+        configured = float(info.get("limit_kw", per_phase_limit))
+        if not math.isfinite(configured) or configured < 0:
+            raise ValueError(f"Invalid limit for {line}")
+        limit = min(per_phase_limit, configured)
+        ids = [cid for cid, st in states.items() if line in (st.phases or [])]
+        for minimum in minima:
+            total = math.fsum(actions[cid] / states[cid].n_phases for cid in ids)
+            _reduce_actions_for_line(active, line, total - limit, actions, minimum, states)
+        if math.fsum(actions[cid] / states[cid].n_phases for cid in ids) > limit + 1e-6:
+            raise ValueError(f"Minimum charger allocations exceed {line} capacity")
+
+    for minimum in minima:
+        overflow = math.fsum(actions.values()) - cfg.max_board_kw
+        _reduce_actions(active, overflow, actions, minimum)
+    if math.fsum(actions.values()) > cfg.max_board_kw + 1e-6:
+        raise ValueError("Minimum charger allocations exceed board capacity")
+
+
 class IchargingBreakerRuntime:
     def __init__(self, config: IchargingRuntimeConfig):
         self.config = config
@@ -1114,7 +1175,9 @@ class IchargingBreakerRuntime:
         community_export_kw = self._community_component_kw(payload, cfg.community_energy_out_key)
         community_net_kw = self._community_net_kw(payload)
         community_flex_adjust_kw = 0.0
-        if cfg.site_available_headroom_key:
+        if cfg.board_limit_scope == "charger_setpoints":
+            physical_board_limit = cfg.max_board_kw
+        elif cfg.site_available_headroom_key:
             headroom_raw = _maybe_float(payload.get(cfg.site_available_headroom_key))
             if headroom_raw is None or headroom_raw < 0.0:
                 physical_board_limit = max(cfg.site_available_headroom_fallback_kw, 0.0)
@@ -1289,6 +1352,12 @@ class IchargingBreakerRuntime:
                 cfg, states, actions, min_levels, flexible_chargers, per_phase_limit
             )
 
+        if cfg.board_limit_scope == "charger_setpoints":
+            _bound_setpoints(
+                cfg, states, actions, min_levels, per_phase_limit,
+                self._preferred_flex_min_levels(states, min_levels),
+            )
+
         flex_shortfalls = {
             cid: state.required_kw - actions.get(cid, 0.0)
             for cid in flexible_chargers
@@ -1333,9 +1402,10 @@ class IchargingBreakerRuntime:
             line_totals: Dict[str, float] = {}
             connected: Dict[str, str] = {}
             for cid, state in states.items():
-                if not state.connected:
+                if state.connected:
+                    connected[cid] = state.ev_id
+                elif cfg.board_limit_scope != "charger_setpoints":
                     continue
-                connected[cid] = state.ev_id
                 phases = state.phases or ([state.line] if state.line else [])
                 phases = [p for p in phases if p]
                 n_phases = max(len(phases), 1)
@@ -1493,7 +1563,11 @@ class IchargingBreakerRuntime:
                 connected=connected,
                 flex=flex_summary,
                 phase_totals=line_totals,
-                board_total=connected_board_total,
+                board_limit_scope=cfg.board_limit_scope,
+                board_total=(
+                    commanded_board_total
+                    if cfg.board_limit_scope == "charger_setpoints" else connected_board_total
+                ),
                 command_total=commanded_board_total,
                 effective_board_limit_kw=effective_board_limit,
                 physical_board_limit_kw=physical_board_limit,
@@ -2316,6 +2390,9 @@ class IchargingBreakerRuntime:
                     state = states[cid]
                     already_line = actions.get(cid, 0.0) / max(state.n_phases, 1)
                     per_line_cap = state.max_kw / max(state.n_phases, 1)
+                    if cfg.board_limit_scope == "charger_setpoints":
+                        # Earlier rounds in this line have already reserved this share.
+                        already_line += assigned[cid]
                     capacity = max(per_line_cap - already_line, 0.0)
                     addition = min(share, capacity)
                     assigned[cid] += addition
@@ -2569,11 +2646,14 @@ class BreakerOnlyConfig:
     min_connected_kw: float = 1.6
     solar_generation_key: str = "solar_generation"
     per_phase_headroom_kw: float = 0.0
+    board_limit_scope: str = "site_import"
 
     @classmethod
     def from_dict(cls, payload: Dict[str, Any]) -> "BreakerOnlyConfig":
         data = dict(payload)
+        scope = _board_limit_scope(data)
         return cls(
+            board_limit_scope=scope,
             max_board_kw=_safe_float(data.pop("max_board_kw", 33.0)),
             charger_limit_kw=_safe_float(data.pop("charger_limit_kw", 4.6)),
             chargers=dict(data.pop("chargers", {})),
@@ -2592,7 +2672,9 @@ class BreakerOnlyRuntime:
         cfg = self.config
         now = _current_timestamp(payload)
         solar_kw = max(0.0, _safe_float(payload.get(cfg.solar_generation_key), 0.0))
-        effective_board_limit = cfg.max_board_kw + solar_kw
+        effective_board_limit = cfg.max_board_kw
+        if cfg.board_limit_scope == "site_import":
+            effective_board_limit += solar_kw
         per_phase_limit = (
             effective_board_limit / max(len(cfg.line_limits), 1)
             if cfg.line_limits
@@ -2671,15 +2753,21 @@ class BreakerOnlyRuntime:
                 for ln in state.phases:
                     nonflex_by_line.setdefault(ln, []).append(charger_id)
 
-        self._distribute_nonflex(cfg, states, nonflex_by_line, actions, per_phase_limit)
-        self._enforce_line_limits(cfg, states, actions, min_levels, per_phase_limit)
+        if cfg.board_limit_scope == "charger_setpoints":
+            for cid, state in states.items():
+                if state.connected:
+                    actions[cid] = state.max_kw
+            _bound_setpoints(cfg, states, actions, min_levels, per_phase_limit)
+        else:
+            self._distribute_nonflex(cfg, states, nonflex_by_line, actions, per_phase_limit)
+            self._enforce_line_limits(cfg, states, actions, min_levels, per_phase_limit)
 
-        board_total = sum(value for cid, value in actions.items() if states.get(cid) and states[cid].connected)
-        if board_total - effective_board_limit > 1e-6:
-            order = [cid for cid, state in states.items() if state.connected]
-            if not order:
-                order = list(actions.keys())
-            _reduce_actions(order, board_total - effective_board_limit, actions, min_levels)
+            board_total = sum(value for cid, value in actions.items() if states.get(cid) and states[cid].connected)
+            if board_total - effective_board_limit > 1e-6:
+                order = [cid for cid, state in states.items() if state.connected]
+                if not order:
+                    order = list(actions.keys())
+                _reduce_actions(order, board_total - effective_board_limit, actions, min_levels)
 
         for cid, value in actions.items():
             value = _round_down_one_decimal(value)
@@ -2691,9 +2779,10 @@ class BreakerOnlyRuntime:
             line_totals: Dict[str, float] = {}
             connected: Dict[str, str] = {}
             for cid, state in states.items():
-                if not state.connected:
+                if state.connected:
+                    connected[cid] = state.ev_id
+                elif cfg.board_limit_scope != "charger_setpoints":
                     continue
-                connected[cid] = state.ev_id
                 phases = state.phases or ([state.line] if state.line else [])
                 phases = [p for p in phases if p]
                 n_phases = max(len(phases), 1)
@@ -2713,7 +2802,11 @@ class BreakerOnlyRuntime:
                     if state.connected and state.flex_log
                 },
                 phase_totals=line_totals,
-                board_total=board_total,
+                board_limit_scope=cfg.board_limit_scope,
+                board_total=(
+                    math.fsum(quantized.values())
+                    if cfg.board_limit_scope == "charger_setpoints" else board_total
+                ),
             )
         except Exception:
             get_logger().exception("rbc.action_logging_failed")

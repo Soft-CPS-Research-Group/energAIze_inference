@@ -302,10 +302,15 @@ These points are intentional in current operation and reflect hardware requireme
 1. A charger may receive a technical minimum setpoint even if no EV is physically connected.
 2. For standard AC connectors this technical minimum is commonly `1.6 kW`.
 3. For tri-phase BB chargers, technical minimum may be `8.0 kW` total, distributed as one-third per phase.
-4. In controller totals used for operational limits (`board_total`), disconnected chargers can be excluded by current logic.
-5. When EV is connected, dispatch is constrained to charger min/max and line or board limits.
+4. With the default `site_import` scope, legacy bundles account for connected chargers and may add solar headroom.
+5. With `board_limit_scope: "charger_setpoints"`, both breaker strategies enforce the sum of all outlet offers, including idle minima, before rounding down. Each phase receives its share of a multiphase offer. The stricter of the configured line limit and the equal board share after headroom applies. Infeasible minima stop the calculation.
+6. Solar can guide flexible allocation within this budget. Neither building demand nor solar changes the allocation ceiling. Meter readings remain independent of proposed setpoints.
 
-This behavior is specific to configured runtime strategy and manifest parameters. It is not a generic electrical model.
+### Boavista one-minute candidates
+
+Run `python scripts/prepare_boavista.py "$OUTPUT_DIR"` to generate separate 60-second bundles with and without flexibility and with community participation. Each candidate contains 19 outlets, a 55 kW allocation limit and a reference limit of 18.333 kW per phase. The 18 AC idle offers of 1.6 kW and the 8 kW three-phase offer reserve 36.8 kW. An idle offer provides no evidence of energy consumption. The community variant expects kWh per minute.
+
+Use a matching engine that implements `charger_setpoints`. Older engines ignore that option. Keep the 15-second sources and previously recorded replay selections intact. Preparing these candidates does not select, activate or dispatch a policy.
 
 ## Config Field Support Matrix
 
@@ -313,7 +318,7 @@ This behavior is specific to configured runtime strategy and manifest parameters
 
 | Field | Status | Observed effect |
 | --- | --- | --- |
-| `max_board_kw` | used in dispatch | Base board limit when no dynamic site headroom key is configured. |
+| `max_board_kw` | used in dispatch | Base limit for site import or total outlet allocation, according to `board_limit_scope`. |
 | `charger_limit_kw` | used in dispatch | Default per-charger cap if charger `max_kw` not set. |
 | `chargers` | used in dispatch | Charger topology, min/max limits, line/phases, flex allowance. |
 | `line_limits` | used in dispatch | Enables per-line balancing and line-limit enforcement. |
@@ -326,7 +331,7 @@ This behavior is specific to configured runtime strategy and manifest parameters
 | `vehicle_capacities` | used in dispatch | EV-specific capacities for flex required kW. |
 | `flexible_ev_ids` | used in dispatch | Optional whitelist limiting which EV IDs can use flex logic. |
 | `flexibility_fields` | used in dispatch | Templates resolving SoC, target SoC, and departure timestamp keys. |
-| `solar_generation_key` | used in dispatch | Source key for PV contribution in board limit logic. |
+| `solar_generation_key` | used in dispatch | PV contribution to site import headroom and flexible allocation. |
 | `site_available_headroom_key` | used in dispatch | Dynamic board headroom input key when provided. |
 | `site_available_headroom_fallback_kw` | used in dispatch | Fail-safe board limit if dynamic headroom key is absent or invalid. |
 | `site_available_headroom_includes_pv` | used in dispatch | Controls whether PV is added again when dynamic headroom is present. |
@@ -345,12 +350,12 @@ This behavior is specific to configured runtime strategy and manifest parameters
 
 | Field | Status | Observed effect |
 | --- | --- | --- |
-| `max_board_kw` | used in dispatch | Base board limit plus optional solar contribution. |
+| `max_board_kw` | used in dispatch | Base limit for site import or total outlet allocation, according to `board_limit_scope`. |
 | `charger_limit_kw` | used in dispatch | Default max if charger-level max is absent. |
 | `chargers` | used in dispatch | Charger topology, per-charger min/max, line/phases. |
 | `line_limits` | used in dispatch | Enables per-line allocation and enforcement. |
 | `min_connected_kw` | used in dispatch | Technical minimum per connected charger. |
-| `solar_generation_key` | used in dispatch | Source key for PV term in board limit. |
+| `solar_generation_key` | used in dispatch | Source key for PV headroom in site import mode. |
 | `per_phase_headroom_kw` | used in dispatch | Headroom deducted from per-line limit. |
 
 ### `rh1_house_rbc_v1`
