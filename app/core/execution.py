@@ -31,6 +31,7 @@ class InputBinding:
     unit: str
     interval_seconds: float | None
     classes: tuple | None = None
+    value_semantics: str | None = None
 
 
 @dataclass(frozen=True)

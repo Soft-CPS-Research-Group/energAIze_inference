@@ -265,3 +265,37 @@ def test_percepta_cycle_assembles_entity_at_end_and_starts_at_exported_step(tmp_
     assert frame["sequence"] == 17
     assert frame["entity_frame"]["payload"]["meta"]["time_step"] == 17
     assert frame["observations"]["B"]["non_shiftable_load"] == 0.25
+
+
+def test_legacy_entity_bundle_reads_measured_energy_or_mean_power():
+    execution, _, body, ctx, meter, build, load = setup()
+    execution["entity_tables"]["building"]["features"].append("solar_generation")
+    execution["raw_observation_names"][0].append("solar_generation")
+    solar = meter("solar_generation", 0.125, "kWh")
+    for reading in (load, solar):
+        reading["aggregation_method"] = "sum"
+    body["derived_data"] = {"solar_generation": solar, "non_shiftable_load": load}
+    for channel in ctx["channels"]:
+        channel["message_path"] = ["derived_data", channel["channel_id"], "values"]
+    for reading in (load, solar):
+        reading["values"] = reading.pop("final_values")
+    # Extra meter twins are separate channels and must never increase the model inputs.
+    meter("pv_energy", 250, "Wh")
+    meter("pv_power", 1000, "W")
+    frame = build()
+    assert frame["observations"]["B"] == {"non_shiftable_load": 0.25, "solar_generation": 0.125}
+    for reading, watts in ((load, 1000), (solar, 500)):
+        reading.update(measurement_unit="W", aggregation_method="average")
+        reading["values"][0]["value"] = watts
+    assert build() == frame
+    solar["values"][0]["estimated"] = True
+    with pytest.raises(ValueError, match="quality"):
+        build()
+    solar["values"][0].pop("estimated")
+    solar["values"][0]["period_start"] = NOW.isoformat()
+    with pytest.raises(ValueError, match="reading"):
+        build()
+    solar["values"][0]["period_start"] = (NOW - QUARTER).isoformat()
+    solar["aggregation_method"] = "last_value"
+    with pytest.raises(ValueError, match="interval|aggregation"):
+        build()

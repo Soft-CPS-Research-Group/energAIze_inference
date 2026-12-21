@@ -234,3 +234,30 @@ def test_live_power_availability_is_scaled_against_trained_port():
     ctx["channels"][1]["meaning"]["quantity"] = "nominal_power_kw"
     with pytest.raises(ValueError, match="Expected one measured"):
         typed_frame(*args)
+
+
+def test_typed_observation_interval_units_require_dated_measurement():
+    from app.preparation.percepta_typed import _observation
+
+    args, ctx, params = setup_meter()
+    channel = next(c for c in ctx["channels"] if c["channel_id"] == "meter")
+    channel["meaning"].update(unit="kWh", value_semantics="interval", interval_seconds=900)
+    meter = params["meter"]
+    meter.update(measurement_unit="kWh", aggregation_method="sum")
+    meter["final_values"][0]["value"] = 0.5
+    body, now = args[-2:]
+
+    def read(target):
+        return _observation(body, channel, target, now.timestamp())["value"]
+
+    assert read("kW") == [2]
+    meter.update(measurement_unit="kW", aggregation_method="average")
+    meter["final_values"][0]["value"] = 2
+    assert read("kWh") == [0.5]
+    channel["meaning"]["value_semantics"] = "instantaneous"
+    with pytest.raises(ValueError, match="aggregation"):
+        read("kWh")
+    channel["meaning"]["value_semantics"] = "interval"
+    meter["final_values"][0]["quality"] = "suspect"
+    with pytest.raises(ValueError, match="measured interval"):
+        read("kWh")
